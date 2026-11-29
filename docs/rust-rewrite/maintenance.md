@@ -31,7 +31,7 @@ test pass.
 | Route | Rust server |
 |---|---|
 | `POST /maintenance/consolidate` | Same as Python. |
-| `POST /maintenance/prune` | Same as Python. |
+| `POST /maintenance/prune` | Archives the candidates and does not delete them. A decision or a learning is never a candidate. One run archives at most 500 records. See `docs/decisions/2026-11-29-prune-archives.md`. |
 | `POST /maintenance/enforce-policies` | Same as Python. |
 | `POST /maintenance/compact` | Same as Python. |
 | `POST /maintenance/reembed` | Same as Python for the current model. A different model gets HTTP 400. |
@@ -45,14 +45,18 @@ is set, as in Python. The times are in UTC:
 
 | Job | Time | Setting |
 |---|---|---|
-| Consolidation | Each day at 03:00 | |
+| Consolidation | Each day at 03:00 | `MAINTENANCE_CONSOLIDATION` (false) |
 | Conflict queue | Each day at 03:30 | `MAINTENANCE_CONFLICT_DRAIN` (true), `MAINTENANCE_CONFLICT_MAX` (200) |
-| Prune | Each Sunday at 04:00 | |
+| Prune | Each Sunday at 04:00 | `MAINTENANCE_PRUNE` (false) |
 
 The scheduler keeps the time of the last run of each job in `state.db`. If
 the server did not run at a scheduled time, the job runs after the next start.
 At the first start of an install, the scheduler records the start time and runs
 no job. The promotion repair at 03:45 is part of task P5-6.
+
+If you set `MAINTENANCE_PRUNE` or `MAINTENANCE_CONSOLIDATION` to true on an
+install that ran before, the job runs at the next start, because its last
+scheduled time is in the past.
 
 One job runs at a time. A route and a scheduled job wait for the job that runs.
 

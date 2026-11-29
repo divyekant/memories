@@ -556,7 +556,12 @@ Consolidate memory index (compact IDs, rebuild vectors).
 
 ### POST /maintenance/prune
 
-Prune stale or low-quality memories based on retrieval stats.
+Archive stale detail memories. A candidate is a memory that no search returned, that is older than 60 days, and that is not pinned, not archived, not a decision or a learning, and not in a `project/` source. A prune does not delete: `PATCH /memory/{id}` with `archived: false` brings a memory back.
+
+**Query params:**
+- `dry_run` (boolean, default `true`): count the candidates and change nothing
+
+One run archives at most 500 memories. The reply has `candidates`, `pruned` (the count of archived memories) and `dry_run`.
 
 ---
 

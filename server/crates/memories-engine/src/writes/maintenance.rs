@@ -11,7 +11,9 @@ use memories_store::NewPoint;
 use memories_types::Record;
 use serde_json::{Map, Value, json};
 
-use super::{CHUNK, NewMemory, Result, Writer, avgdl, is_pinned, source_of, text_of};
+use super::{
+    CHUNK, NewMemory, Patch, Result, WriteError, Writer, avgdl, is_pinned, source_of, text_of,
+};
 use crate::keyword::doc_vector;
 use crate::policy::{
     TrustedAuthorship, is_project_source, is_reserved_namespace_source, parse_memory_source,
@@ -31,9 +33,10 @@ const CLUSTER_SIMILARITY: f64 = 0.75;
 const CLUSTER_MIN: usize = 3;
 const CLUSTER_MAX_CANDIDATES: usize = 500;
 const CLUSTER_NEIGHBORS: usize = 10;
-/// `find_prune_candidates` defaults.
+/// `find_prune_candidates` default.
 const PRUNE_DETAIL_DAYS: i64 = 60;
-const PRUNE_DECISION_DAYS: i64 = 120;
+/// Most records that one prune run archives.
+pub const PRUNE_MAX: usize = 500;
 pub const CHANGED: &str = "cluster changed while consolidation was running";
 
 /// `(now - ts).days` of two aware values.
@@ -246,7 +249,8 @@ fn action(r: &Record, age: i64, conf: f64, reasons: Vec<Value>, kind: &str) -> V
 // ---- prune -------------------------------------------------------------------
 
 /// `find_prune_candidates`: the IDs of the stale records that no search
-/// returned, in record order.
+/// returned, in record order. Not as Python: a decision or a learning is
+/// never a candidate, because no search hit yet does not show that it is stale.
 pub fn prune_candidates(
     records: &[Record],
     unretrieved: &HashSet<i64>,
@@ -264,6 +268,8 @@ pub fn prune_candidates(
         })
         .filter(|r| !promotion_protected(r, now, retention_days))
         .filter(|r| !flag(r, "pinned") && !flag(r, "archived"))
+        // A record that a prune archived and a user restored stays.
+        .filter(|r| r.field("_prune_archived_at").is_none())
         .filter(|r| unretrieved.contains(&(r.id as i64)))
         .filter(|r| {
             let Some(created) = first_str(r, &["created_at", "timestamp"]) else {
@@ -276,12 +282,9 @@ pub fn prune_candidates(
                 .field("category")
                 .and_then(|v| v.as_str().map(str::to_lowercase))
                 .unwrap_or_else(|| "detail".into());
-            let limit = if category == "decision" || category == "learning" {
-                PRUNE_DECISION_DAYS
-            } else {
-                PRUNE_DETAIL_DAYS
-            };
-            age_days(now, &created) > limit
+            category != "decision"
+                && category != "learning"
+                && age_days(now, &created) > PRUNE_DETAIL_DAYS
         })
         .map(|r| r.id as i64)
         .collect()
@@ -638,6 +641,30 @@ impl Writer {
         Ok(out)
     }
 
+    /// Archives one prune candidate and records the time in
+    /// `_prune_archived_at`. A prune never deletes: `PATCH /memory/{id}` with
+    /// `archived: false` brings the record back. `false`: the record is gone
+    /// or pinned after the scan, or its source accepts no write without an author.
+    pub async fn archive_pruned(&self, id: i64, at: &str) -> Result<bool> {
+        let _g = self.lock.lock().await;
+        if !self.record(id).await?.is_some_and(|r| !is_pinned(&r)) {
+            return Ok(false);
+        }
+        let patch = Patch {
+            archived: Some(true),
+            metadata_patch: Some(Map::from_iter([(
+                "_prune_archived_at".to_owned(),
+                json!(at),
+            )])),
+            ..Patch::default()
+        };
+        match self.update_locked(id, patch, None, false).await {
+            Ok(_) => Ok(true),
+            Err(WriteError::Policy(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     /// `find_clusters`: groups of at least 3 similar records (vector
     /// similarity 0.75 or more) for consolidation. Each member is the record
     /// as JSON. `seed` picks the sample when there are more than 500 candidates.
@@ -866,7 +893,7 @@ mod tests {
     }
 
     #[test]
-    fn prune_takes_old_unretrieved_records_by_category() {
+    fn prune_takes_old_unretrieved_details_only() {
         let records = vec![
             rec(json!({"id": 1, "source": "a/x", "created_at": "2026-09-01T00:00:00Z"})),
             rec(
@@ -883,9 +910,19 @@ mod tests {
             rec(json!({"id": 7, "source": "a/x", "created_at": "bad"})),
             rec(json!({"id": 8, "source": "a/x", "created_at": "2026-01-01T00:00:00Z"})),
             rec(json!({"id": 9, "source": "a/x", "created_at": "2026-09-17T11:00:00Z"})),
+            rec(
+                json!({"id": 10, "source": "a/x", "created_at": "2026-01-01T00:00:00Z", "category": "decision"}),
+            ),
+            rec(
+                json!({"id": 11, "source": "a/x", "created_at": "2026-01-01T00:00:00Z", "category": "learning"}),
+            ),
+            rec(
+                json!({"id": 12, "source": "a/x", "created_at": "2026-01-01T00:00:00Z", "_prune_archived_at": "2026-11-01T00:00:00+00:00"}),
+            ),
         ];
-        let unretrieved: HashSet<i64> = [1, 2, 3, 4, 5, 6, 7, 9].into_iter().collect();
-        // 1: 76 days > 60. 2: a decision, 76 <= 120. 8: retrieved. 9: 60 days, not more.
+        let unretrieved: HashSet<i64> = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12].into_iter().collect();
+        // 1: 76 days > 60. 2, 10, 11: a decision or a learning is never a candidate.
+        // 8: retrieved. 9: 60 days, not more. 12: restored after an earlier prune.
         assert_eq!(
             prune_candidates(&records, &unretrieved, &now(), 90),
             vec![1, 3, 6]

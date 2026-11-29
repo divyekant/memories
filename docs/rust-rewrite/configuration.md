@@ -26,7 +26,7 @@ Each variable has one of three states:
 | Extraction fallback | `EXTRACT_FALLBACK_ADD`, `EXTRACT_FALLBACK_MAX_FACTS`, `EXTRACT_FALLBACK_MIN_FACT_CHARS`, `EXTRACT_FALLBACK_MAX_FACT_CHARS`, `EXTRACT_FALLBACK_NOVELTY_THRESHOLD` | |
 | Writes | `DOCTRINE_IDENTICAL_THRESHOLD` | A value that is not a number stops the start. |
 | Search graph | `SEARCH_GRAPH_MAX_NEIGHBORS`, `SEARCH_GRAPH_RESERVED_SLOTS`, `SEARCH_PPR_ALPHA`, `SEARCH_PPR_MAX_ITERS`, `SEARCH_PPR_MIN_RELATIVE` | |
-| Maintenance | `MAINTENANCE_ENABLED`, `MAINTENANCE_CONFLICT_DRAIN`, `MAINTENANCE_CONFLICT_MAX` | The scheduler also needs an extraction provider. |
+| Maintenance | `MAINTENANCE_ENABLED`, `MAINTENANCE_CONFLICT_DRAIN`, `MAINTENANCE_CONFLICT_MAX`, `MAINTENANCE_CONSOLIDATION`, `MAINTENANCE_PRUNE` | The scheduler also needs an extraction provider. `MAINTENANCE_CONSOLIDATION` and `MAINTENANCE_PRUNE` (default `false`) are new after 6.0.0 and are not in `VARS`: the scheduled consolidation and the scheduled prune run only if they are true. |
 | Promotion | `PROJECT_PROMOTION_MODE`, `PROJECT_PROMOTION_REJECTED_RETENTION_DAYS` | Only the `off` mode. `shadow` or `auto` stops the start. |
 | Metrics and logs | `METRICS_LATENCY_SAMPLES`, `METRICS_TREND_SAMPLES`, `USAGE_TRACKING`, `AUDIT_LOG` | `AUDIT_LOG=true` opens `$DATA_DIR/audit.db`. |
 
