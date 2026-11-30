@@ -85,7 +85,8 @@ for line in open("parity/golden/golden.ndjson"):
 print(",".join(names))
 PY
 )"
-start_rust golden
+# The golden file has the v5 duplicate rules (decision 2026-11-30-duplicate-same-source).
+DUPLICATE_SAME_SOURCE=false start_rust golden
 .venv/bin/python -m parity replay --base-url "http://127.0.0.1:$rs_port" --allow-nonempty \
   --only "$cases" --out "$work/golden-replay.ndjson"
 stop
@@ -98,7 +99,10 @@ wait_up "$py_port"
 .venv/bin/python -m parity capture --scenario bulk --base-url "http://127.0.0.1:$py_port" \
   --out "$work/python.ndjson"
 stop
-start_rust live
+# Same usage and provider settings as parity/run_python_server.sh, for the
+# extraction and metrics cases.
+USAGE_TRACKING=true EXTRACT_PROVIDER=ollama OLLAMA_URL=http://127.0.0.1:9 MAINTENANCE_ENABLED=false \
+  start_rust live
 .venv/bin/python -m parity replay --base-url "http://127.0.0.1:$rs_port" --allow-nonempty \
   --input "$work/python.ndjson" --out "$work/rust.ndjson"
 stop

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Duplicate checks read only the target source (`DUPLICATE_SAME_SOURCE`, default `true`; `false` gives the v5 rules). This covers the novelty gate of extraction, the `deduplicate` flag, the extraction add, and `on_duplicate` of `POST /memory/add`. A memory of another project is never archived or used to drop a fact. Before this change, a changed fact ("retention is 1 day" after "retention is 7 days", similarity 0.959) was dropped. In a local test of 30 changed-value pairs, the 0.85 gate dropped 24. Decision: `docs/decisions/2026-11-30-duplicate-same-source.md`.
+- A novelty gate hit with text that is not equal now supersedes the near record of the job source (action `update`, `reason: novelty_gate`). Only equal text (after case, space and end punctuation are normalized) is a noop. `on_duplicate=supersede` uses the same "equal text" rule for the 0.97 skip.
+- `/metrics/extraction-quality` shows `gated` (gate drops, apart from LLM NOOP decisions) and `failed`.
+
+### Fixed (extraction)
+
+- A failed extraction no longer ends as `completed`. A provider failure, a reply cut at the token limit (`max_tokens`, `length`), or a job where every action fails makes the queue retry. After 3 tries the job is `failed` with the error. The usage row has an `error` column. Decision: `docs/decisions/2026-11-30-extract-failure-retry.md`.
+
 ### Security
 
 - The hooks and the stdio MCP server read a project `.memories/backends.yaml` only when `~/.config/memories/trusted-projects` lists the project folder. Before this change, a cloned repository could send the API key and the transcripts to another host. A project file can use only `${MEMORIES_*}` variables. If you use a project file, add its folder to `trusted-projects`.
