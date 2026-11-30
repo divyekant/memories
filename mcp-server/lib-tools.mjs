@@ -322,10 +322,50 @@ export function loadProjectDeclaration(options = {}) {
   }
 }
 
-function interpolateConfigValue(value) {
+function interpolateConfigValue(value, strict = false) {
   const text = value || "";
   const match = text.match(/\$\{(\w+)\}/);
-  return match ? (process.env[match[1]] || text) : text;
+  if (!match || (strict && !match[1].startsWith("MEMORIES_"))) return text;
+  return process.env[match[1]] || text;
+}
+
+/**
+ * A project .memories/backends.yaml can change the backend URL and the API
+ * key. Read it only when ~/.config/memories/trusted-projects lists the folder
+ * (one absolute path on each line).
+ */
+export function projectBackendsTrusted(dir) {
+  const home = process.env.HOME || "";
+  const list = path.join(home, ".config", "memories", "trusted-projects");
+  let real;
+  try {
+    real = fs.realpathSync(dir);
+  } catch {
+    return false;
+  }
+  if (!fs.existsSync(list)) return false;
+  return fs.readFileSync(list, "utf8").split("\n").some((line) => {
+    const entry = line.replace(/#.*/, "").trim().replace(/^~(?=\/|$)/, home);
+    if (!entry) return false;
+    try {
+      return fs.realpathSync(entry) === real;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function backendConfigPaths(cwd) {
+  const explicitFile = process.env.MEMORIES_BACKENDS_FILE;
+  if (explicitFile) return [explicitFile];
+  const paths = [];
+  if (projectBackendsTrusted(cwd)) paths.push(path.join(cwd, ".memories", "backends.yaml"));
+  paths.push(path.join(process.env.HOME || "", ".config", "memories", "backends.yaml"));
+  return paths;
+}
+
+function isProjectConfigPath(configPath, cwd) {
+  return !process.env.MEMORIES_BACKENDS_FILE && configPath === path.join(cwd, ".memories", "backends.yaml");
 }
 
 /**
@@ -343,21 +383,15 @@ export function loadBackendConfig({ cwd = process.cwd(), url, apiKey, skipFileCo
     };
   }
 
-  const explicitFile = process.env.MEMORIES_BACKENDS_FILE;
-  const configPaths = explicitFile
-    ? [explicitFile]
-    : [
-        path.join(cwd, ".memories", "backends.yaml"),
-        path.join(process.env.HOME || "", ".config", "memories", "backends.yaml"),
-      ];
+  const configPaths = backendConfigPaths(cwd);
 
   for (const configPath of configPaths) {
     if (!fs.existsSync(configPath)) continue;
     const raw = yaml.load(fs.readFileSync(configPath, "utf8"));
     const backends = Object.entries(raw.backends || {}).map(([name, cfg]) => ({
       name,
-      url: interpolateConfigValue(cfg.url || ""),
-      apiKey: interpolateConfigValue(cfg.api_key || ""),
+      url: interpolateConfigValue(cfg.url || "", isProjectConfigPath(configPath, cwd)),
+      apiKey: interpolateConfigValue(cfg.api_key || "", isProjectConfigPath(configPath, cwd)),
       scenario: cfg.scenario || "",
     }));
     return { backends, routing: raw.routing || {}, configOrigin: configPath, configured: true };
@@ -392,12 +426,7 @@ function loadStrictBackendConfig({ cwd = process.cwd(), url, apiKey, skipFileCon
   }
 
   const explicitFile = process.env.MEMORIES_BACKENDS_FILE;
-  const configPaths = explicitFile
-    ? [explicitFile]
-    : [
-        path.join(cwd, ".memories", "backends.yaml"),
-        path.join(process.env.HOME || "", ".config", "memories", "backends.yaml"),
-      ];
+  const configPaths = backendConfigPaths(cwd);
   const configPath = configPaths.find((candidate) => fs.existsSync(candidate));
   if (!configPath) {
     if (explicitFile) {
@@ -434,8 +463,8 @@ function loadStrictBackendConfig({ cwd = process.cwd(), url, apiKey, skipFileCon
       }
       return {
         name,
-        url: interpolateConfigValue(cfg.url || ""),
-        apiKey: interpolateConfigValue(cfg.api_key || ""),
+        url: interpolateConfigValue(cfg.url || "", isProjectConfigPath(configPath, cwd)),
+        apiKey: interpolateConfigValue(cfg.api_key || "", isProjectConfigPath(configPath, cwd)),
         scenario: cfg.scenario || "",
       };
     });

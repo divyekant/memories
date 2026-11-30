@@ -185,33 +185,124 @@ _memories_resolve_repo_root() {
   printf '%s' "$resolved"
 }
 
-# Resolve the project name for a cwd while preserving the historical basename
-# fallback for non-git directories and empty input.
-_memories_resolve_project() {
-  local cwd="${1:-}"
-  local fallback
-  fallback=$(basename "${cwd:-unknown}")
-  [ -n "$cwd" ] || { printf '%s' "$fallback"; return 0; }
-  command -v git >/dev/null 2>&1 || { printf '%s' "$fallback"; return 0; }
-  local common
-  common=$(git -C "$cwd" rev-parse --git-common-dir 2>/dev/null) || {
-    printf '%s' "$fallback"
-    return 0
-  }
-  [ -n "$common" ] || { printf '%s' "$fallback"; return 0; }
+# Give the git root name of a folder, or nothing. A worktree gives the name of
+# its main repository.
+_memories_git_root_name() {
+  local cwd="$1" common root
+  command -v git >/dev/null 2>&1 || return 0
+  common=$(git -C "$cwd" rev-parse --git-common-dir 2>/dev/null) || return 0
+  [ -n "$common" ] || return 0
   case "$common" in
     /*) ;;
     *) common="$cwd/$common" ;;
   esac
-  if [ "$(basename "$common")" = ".git" ]; then
-    local root
-    root=$(CDPATH= cd "$(dirname "$common")" 2>/dev/null && pwd)
-    if [ -n "$root" ] && [ "$root" != "/" ]; then
-      printf '%s' "$(basename "$root")"
-      return 0
+  [ "$(basename "$common")" = ".git" ] || return 0
+  root=$(CDPATH= cd "$(dirname "$common")" 2>/dev/null && pwd)
+  [ -n "$root" ] && [ "$root" != "/" ] && basename "$root"
+  return 0
+}
+
+# Return 0 when a name cannot identify a project.
+_memories_generic_project_name() {
+  case "${1:-}" in
+    ""|"/"|"."|".."|unknown|user|users|projects|home|root|tmp|src) return 0 ;;
+  esac
+  [ "$1" = "${USER:-}" ] && return 0
+  [ "$1" = "$(id -un 2>/dev/null)" ] && return 0
+  [ "$1" = "$(basename "${HOME:-/}")" ] && return 0
+  return 1
+}
+
+# List the names of the git repositories directly below a folder.
+_memories_child_repos() {
+  local d
+  for d in "$1"/*/; do
+    [ -e "$d.git" ] && basename "$d"
+  done
+  return 0
+}
+
+# Give the child repository that the tool calls of the transcript touch most.
+_memories_repo_from_transcript() {
+  local cwd="$1" transcript="$2" repos="$3"
+  [ -n "$transcript" ] && [ -f "$transcript" ] || return 0
+  tail -n 400 "$transcript" 2>/dev/null \
+    | jq -r '.message.content? | arrays | .[] | select(.type == "tool_use") | .input | tostring' 2>/dev/null \
+    | grep -oE -- "$(printf '%s' "$cwd" | sed 's/[][\.*^$+?(){}|]/\\&/g')/[A-Za-z0-9._-]+" \
+    | sed "s|.*/||" \
+    | grep -xF -- "$repos" \
+    | sort | uniq -c | sort -rn | awk 'NR == 1 { print $2 }'
+  return 0
+}
+
+# Resolve the project name for writes. Order:
+#   1. MEMORIES_PROJECT.
+#   2. The git root of the folder (a worktree gives its main repository).
+#   3. A removed worktree below <repo>/.claude/worktrees/ gives <repo>.
+#   4. The folder name, if the folder holds no repository.
+#   5. The only repository below the folder.
+#   6. The repository below the folder that the transcript tool calls touch most.
+#   7. "_unscoped", with a log line. A generic name (user, projects, ...) never
+#      is a result.
+_memories_resolve_project() {
+  local cwd="${1:-}" transcript="${2:-}" name repos count
+  name="${MEMORIES_PROJECT:-}"
+  if [ -z "$name" ] && [ -n "$cwd" ]; then
+    name=$(_memories_git_root_name "$cwd")
+    if [ -z "$name" ]; then
+      case "$cwd" in
+        */.claude/worktrees/*) name=$(basename "${cwd%%/.claude/worktrees/*}") ;;
+      esac
+    fi
+    if [ -z "$name" ] && [ -d "$cwd" ]; then
+      repos=$(_memories_child_repos "$cwd")
+      count=$(printf '%s' "$repos" | grep -c . || true)
+      if [ "$count" = "0" ]; then
+        name=$(basename "$cwd")
+      elif [ "$count" = "1" ]; then
+        name="$repos"
+      else
+        name=$(_memories_repo_from_transcript "$cwd" "$transcript" "$repos")
+      fi
+    elif [ -z "$name" ]; then
+      name=$(basename "$cwd")
     fi
   fi
-  printf '%s' "$fallback"
+  if _memories_generic_project_name "$name"; then
+    declare -F _log_warn >/dev/null && _log_warn "No project name for cwd=${cwd:-<empty>}; using _unscoped"
+    name="_unscoped"
+  fi
+  printf '%s' "$name"
+}
+
+# Resolve the project names for recall, one for each line. A folder that holds
+# 2 or more repositories and gives no single project gives each repository.
+_memories_resolve_projects() {
+  local cwd="${1:-}" name
+  name=$(_memories_resolve_project "$@" 2>/dev/null)
+  if [ "$name" = "_unscoped" ] && [ -z "${MEMORIES_PROJECT:-}" ] && [ -n "$cwd" ] && [ -d "$cwd" ]; then
+    _memories_child_repos "$cwd"
+    return 0
+  fi
+  printf '%s\n' "$name"
+}
+
+# Expand {project} in a comma list of source prefix templates, once for each
+# project name of the second argument (one name for each line).
+_memories_expand_prefixes() {
+  local templates="$1" projects="$2" tpl project out=""
+  IFS=',' read -r -a _tpls <<< "$templates"
+  while IFS= read -r project; do
+    [ -n "$project" ] || continue
+    for tpl in "${_tpls[@]}"; do
+      tpl=$(printf '%s' "$tpl" | xargs)
+      [ -n "$tpl" ] || continue
+      tpl="${tpl//\{project\}/$project}"
+      case ",$out," in *",$tpl,"*) continue ;; esac
+      out="${out:+$out,}$tpl"
+    done
+  done <<< "$projects"
+  printf '%s' "$out"
 }
 
 # -- Collaborative project declaration ---------------------------------------
@@ -1101,6 +1192,12 @@ _resolve_env_reference() {
     printf '%s' "$raw"
     return 0
   fi
+  if [ -n "${_MEMORIES_ENV_REF_STRICT:-}" ]; then
+    case "$env_var" in
+      MEMORIES_*) ;;
+      *) printf '%s' "$raw"; return 0 ;;
+    esac
+  fi
   local env_value
   env_value=$(printenv "$env_var" 2>/dev/null || true)
   if [ -n "$env_value" ]; then
@@ -1570,6 +1667,24 @@ _parse_backends_yaml() {
 # finds it, since it goes through this same function.
 #
 # Prints the resolved path and returns 0, or prints nothing and returns 1.
+# Return 0 when ~/.config/memories/trusted-projects lists the folder. A
+# project .memories/backends.yaml can change the backend URL and the API key,
+# so the hooks read it only from a folder that the user lists there. Write one
+# absolute folder path on each line.
+_memories_project_backends_trusted() {
+  local list="$HOME/.config/memories/trusted-projects" dir line
+  [ -f "$list" ] || return 1
+  dir=$(CDPATH= cd -P "$1" 2>/dev/null && pwd -P) || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"
+    line=$(printf '%s' "$line" | sed -E 's/^[[:space:]]+//;s/[[:space:]]+$//')
+    [ -n "$line" ] || continue
+    line="${line/#\~/$HOME}"
+    [ "$(CDPATH= cd -P "$line" 2>/dev/null && pwd -P)" = "$dir" ] && return 0
+  done < "$list"
+  return 1
+}
+
 _resolve_backends_file() {
   local cwd="${1:-}"
   if [ -n "${MEMORIES_BACKENDS_FILE:-}" ] && [ -f "${MEMORIES_BACKENDS_FILE}" ]; then
@@ -1577,11 +1692,11 @@ _resolve_backends_file() {
     return 0
   fi
   local project_dir="${CLAUDE_PROJECT_DIR:-$PWD}"
-  if [ -n "$project_dir" ] && [ -f "$project_dir/.memories/backends.yaml" ]; then
+  if [ -n "$project_dir" ] && [ -f "$project_dir/.memories/backends.yaml" ] && _memories_project_backends_trusted "$project_dir"; then
     printf '%s' "$project_dir/.memories/backends.yaml"
     return 0
   fi
-  if [ -n "$cwd" ] && [ -f "$cwd/.memories/backends.yaml" ]; then
+  if [ -n "$cwd" ] && [ -f "$cwd/.memories/backends.yaml" ] && _memories_project_backends_trusted "$cwd"; then
     printf '%s' "$cwd/.memories/backends.yaml"
     return 0
   fi
@@ -1601,6 +1716,11 @@ _load_backends() {
 
   local config_file=""
   config_file=$(_resolve_backends_file "${CWD:-}" 2>/dev/null) || config_file=""
+  # A project file can use only ${MEMORIES_*} references.
+  case "$config_file" in
+    ""|"${MEMORIES_BACKENDS_FILE:-}"|"$HOME/.config/memories/backends.yaml") _MEMORIES_ENV_REF_STRICT="" ;;
+    *) _MEMORIES_ENV_REF_STRICT=1 ;;
+  esac
 
   if [ -n "$config_file" ] && [ -f "$config_file" ]; then
     # Parse YAML → JSON.  Try Node.js + js-yaml first (best fidelity),
@@ -1619,12 +1739,13 @@ _load_backends() {
       local search_paths="${hooks_dir}/../../../mcp-server/node_modules:${hooks_dir}/../../mcp-server/node_modules"
       search_paths="${search_paths}:$HOME/.config/memories/mcp-server/node_modules"
 
-      raw=$(NODE_PATH="${search_paths}:${NODE_PATH:-}" node -e "
+      raw=$(MEMORIES_ENV_REF_STRICT="${_MEMORIES_ENV_REF_STRICT:-}" NODE_PATH="${search_paths}:${NODE_PATH:-}" node -e "
 try {
   const yaml = require('js-yaml');
   const fs = require('fs');
   const data = yaml.load(fs.readFileSync('${config_file}', 'utf8'));
-  const interp = (v) => { const m = (v||'').match(/\\\$\{(\w+)\}/); return m ? (process.env[m[1]] || v) : v; };
+  const strict = process.env.MEMORIES_ENV_REF_STRICT === '1';
+  const interp = (v) => { const m = (v||'').match(/\\\$\{(\w+)\}/); return m && (!strict || m[1].startsWith('MEMORIES_')) ? (process.env[m[1]] || v) : v; };
   const backends = Object.entries(data.backends || {}).map(([name, cfg]) => {
     return { name, url: interp(cfg.url || ''), api_key: interp(cfg.api_key || ''), scenario: cfg.scenario || '' };
   });

@@ -53,9 +53,10 @@ SUMMARY=$(echo "$INPUT" | jq -r '.compact_summary // empty')
 
 # Extract CWD and project for scoped search
 CWD=$(echo "$INPUT" | jq -r '.cwd // empty')
-PROJECT=$(_memories_resolve_project "${CWD:-unknown}" 2>/dev/null || basename "${CWD:-unknown}")
+PROJECT=$(_memories_resolve_project "${CWD:-unknown}" "$(printf '%s' "${INPUT:-}" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)" 2>/dev/null || true)
 [ "$PROJECT" = "/" ] || [ "$PROJECT" = "." ] || [ -z "$PROJECT" ] && exit 0
 PREFIXES="${MEMORIES_SOURCE_PREFIXES:-$(_default_source_prefixes)}"
+[ "$PROJECT" = "_unscoped" ] && PREFIXES=$(_memories_expand_prefixes "$PREFIXES" "$(_memories_resolve_projects "${CWD:-}")") || true
 PROJECT_CONTEXT_JSON=$(_memories_project_context "${CWD:-}" 2>/dev/null || printf '{"active":false}')
 PROJECT_CONTEXT_ACTIVE=$(printf '%s' "$PROJECT_CONTEXT_JSON" | jq -r '.active // false' 2>/dev/null || printf 'false')
 if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && declare -F _memories_project_context_declared >/dev/null && _memories_project_context_declared "$PROJECT_CONTEXT_JSON"; then

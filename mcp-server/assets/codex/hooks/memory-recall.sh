@@ -66,7 +66,8 @@ if [ -z "$CWD" ]; then
   exit 0
 fi
 
-PROJECT=$(_memories_resolve_project "$CWD" 2>/dev/null || basename "$CWD")
+PROJECT=$(_memories_resolve_project "$CWD" "$(printf '%s' "${INPUT:-}" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)" 2>/dev/null || true)
+[ "$PROJECT" = "_unscoped" ] && MEMORIES_SOURCE_PREFIXES=$(_memories_expand_prefixes "$MEMORIES_SOURCE_PREFIXES" "$(_memories_resolve_projects "${CWD:-}")") || true
 PROJECT_CONTEXT_JSON=$(_memories_project_context "$CWD" 2>/dev/null || printf '{"active":false}')
 PROJECT_CONTEXT_ACTIVE=$(printf '%s' "$PROJECT_CONTEXT_JSON" | jq -r '.active // false' 2>/dev/null || printf 'false')
 if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && declare -F _memories_project_context_declared >/dev/null && _memories_project_context_declared "$PROJECT_CONTEXT_JSON"; then

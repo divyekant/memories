@@ -916,7 +916,7 @@ A blocked domain does not return a tidy 403 — it fails at the proxy's connect 
 
 1. `MEMORIES_DISABLED` truthy always wins — hard off, regardless of anything else.
 2. `MEMORIES_ENABLED` set explicitly — `true`/`1`/`yes`/`on` forces hooks to run even with nothing else configured (falling back to `http://localhost:8900`); `false`/`0`/`no`/`off` forces them off even with a backend configured.
-3. `MEMORIES_ENABLED` unset — auto-detect: active if *any* supported backend source is present (`MEMORIES_URL`, `MEMORIES_BACKENDS_FILE`, `~/.config/memories/backends.yaml`, or a per-project `.memories/backends.yaml`), silent no-op otherwise. Multi-backend installs configure via those files instead of `MEMORIES_URL`, so this gate must recognize all of them, not just the single-backend env var.
+3. `MEMORIES_ENABLED` unset — auto-detect: active if *any* supported backend source is present (`MEMORIES_URL`, `MEMORIES_BACKENDS_FILE`, `~/.config/memories/backends.yaml`, or a per-project `.memories/backends.yaml` in a folder that `~/.config/memories/trusted-projects` lists), silent no-op otherwise. Multi-backend installs configure via those files instead of `MEMORIES_URL`, so this gate must recognize all of them, not just the single-backend env var.
 
 Set `MEMORIES_ENABLED=false` in your own gitignored `.claude/settings.local.json` (or `~/.config/memories/env`) if you want to opt out explicitly instead of relying on auto-detect, or `claude plugin disable --scope local memories@dk-marketplace` to disable the plugin outright — pass `--scope local` explicitly, because a user-scoped disable cannot override the `true` this repo commits at project scope.
 
@@ -935,7 +935,9 @@ Multi-backend is configured via YAML files and is fully backward compatible — 
 
 **Config locations:**
 - Global: `~/.config/memories/backends.yaml`
-- Per-project: `.memories/backends.yaml` (should be gitignored)
+- Per-project: `.memories/backends.yaml` (should be gitignored). The hooks and the MCP server read this file only when `~/.config/memories/trusted-projects` lists the project folder. Write one absolute folder path on each line. A project file can use only `${MEMORIES_*}` variables.
+
+A cloned repository can contain a `.memories/backends.yaml`. Such a file can change the backend URL and send your API key and transcripts to another host. For this reason, the hooks ignore a project file until you add its folder to `trusted-projects`.
 
 **Three tiers:**
 1. **Scenario-based** — pick a preset (`dev+prod`, `personal+shared`, `single`) and routing is automatic
@@ -956,7 +958,7 @@ backends:
     scenario: prod
 ```
 
-Config supports env var interpolation (`${VAR_NAME}`) for API keys and URLs.
+Config supports env var interpolation (`${VAR_NAME}`) for API keys and URLs. In a per-project file, only names that start with `MEMORIES_` are replaced.
 
 Multi-backend works automatically with **Claude Code**, **Codex**, and **Cursor** because their hook paths read `backends.yaml`. **OpenCode** currently uses MCP plus plugin prompt recall and memory-tool telemetry, not shell-hook routing. **OpenClaw** does not yet support multi-backend (it uses skill-based extraction, not hooks).
 
@@ -1378,6 +1380,17 @@ Claude/Cursor read hooks also support an optional `MEMORIES_SOURCE_PREFIXES` env
 `~/.config/memories/env`. It is a comma-separated list of source prefix templates and
 defaults to `claude-code/{project},codex/{project},learning/{project},wip/{project}` for Claude Code and `codex/{project},claude-code/{project},learning/{project},wip/{project}` for Codex.
 OpenCode plugin recall defaults to `opencode/{project},claude-code/{project},codex/{project},learning/{project},wip/{project}`.
+
+The hooks replace `{project}` with a project name. They use the first rule that gives a name:
+
+1. The `MEMORIES_PROJECT` environment variable.
+2. The name of the git root of the working folder. A git worktree gives the name of its main repository.
+3. For a removed worktree below `<repo>/.claude/worktrees/`, the name `<repo>`.
+4. If the folder holds no repository, the folder name.
+5. If the folder holds one repository, the name of that repository.
+6. If the folder holds 2 or more repositories (for example a cloud session in `/home/user`), the repository that the tool calls of the session touch most.
+
+The hooks never use a generic name: `user`, `users`, `projects`, `home`, `root`, `tmp`, `src`, the login name or the name of the home folder. If no rule gives a name, captures go to `{client}/_unscoped` and the hook log gets a warning. In a folder with 2 or more repositories, recall searches the sources of each repository.
 
 **Target only Claude, Cursor, or OpenCode (legacy path):**
 ```bash

@@ -43,7 +43,7 @@ TRANSCRIPT_PATH="${TRANSCRIPT_PATH/#\~/$HOME}"
 
 # Capture from all subagent types — matcher in hooks.json controls which fire
 
-PROJECT=$(_memories_resolve_project "${CWD:-unknown}" 2>/dev/null || basename "${CWD:-unknown}")
+PROJECT=$(_memories_resolve_project "${CWD:-unknown}" "$(printf '%s' "${INPUT:-}" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)" 2>/dev/null || true)
 [ "$PROJECT" = "/" ] || [ "$PROJECT" = "." ] || [ -z "$PROJECT" ] && exit 0
 
 # Build extraction source

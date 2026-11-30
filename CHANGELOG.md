@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Security
+
+- The hooks and the stdio MCP server read a project `.memories/backends.yaml` only when `~/.config/memories/trusted-projects` lists the project folder. Before this change, a cloned repository could send the API key and the transcripts to another host. A project file can use only `${MEMORIES_*}` variables. If you use a project file, add its folder to `trusted-projects`.
+
+### Fixed
+
+- The hooks no longer use a generic folder name (`user`, `projects`, `home`, `src`, the login name) as the project name. A cloud session in `/home/user` wrote all memories to `claude-code/user`. The hooks now use `MEMORIES_PROJECT`, the git root, the only repository below the folder, or the repository that the session touches most. Otherwise they write to `{client}/_unscoped` and log a warning. `memory-commit.sh` now uses the same rule as the other hooks. Recall in a folder with 2 or more repositories searches each repository.
+- A removed worktree below `<repo>/.claude/worktrees/` gives the project name `<repo>`, not the worktree name.
+
 ### Changed
 
 - The image sets `ORT_DISABLE_TELEMETRY=1`. This is a second guard next to the explicit telemetry disable in the server code.

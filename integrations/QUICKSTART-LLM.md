@@ -356,7 +356,7 @@ Multi-backend lets a single agent session talk to **multiple Memories instances*
 
 ### Config file format
 
-Create `~/.config/memories/backends.yaml` (global) or `.memories/backends.yaml` (per-project, should be gitignored):
+Create `~/.config/memories/backends.yaml` (global) or `.memories/backends.yaml` (per-project, should be gitignored). A per-project file is read only when `~/.config/memories/trusted-projects` lists the project folder (one absolute path on each line), and it can use only `${MEMORIES_*}` variables:
 
 ```yaml
 # Scenario: dev + prod

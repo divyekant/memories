@@ -59,7 +59,8 @@ if [ -z "$CWD" ]; then
   exit 0
 fi
 
-PROJECT=$(_memories_resolve_project "$CWD" 2>/dev/null || basename "$CWD")
+PROJECT=$(_memories_resolve_project "$CWD" "$(printf '%s' "${INPUT:-}" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)" 2>/dev/null || true)
+[ "$PROJECT" = "_unscoped" ] && MEMORIES_SOURCE_PREFIXES=$(_memories_expand_prefixes "$MEMORIES_SOURCE_PREFIXES" "$(_memories_resolve_projects "${CWD:-}")") || true
 if [ -z "$PROJECT" ] || [ "$PROJECT" = "/" ] || [ "$PROJECT" = "." ]; then
   exit 0
 fi

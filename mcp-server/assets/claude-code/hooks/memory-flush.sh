@@ -50,7 +50,7 @@ INPUT=$(cat)
 
 TRANSCRIPT_PATH=$(echo "$INPUT" | jq -r '.transcript_path // empty')
 CWD=$(echo "$INPUT" | jq -r '.cwd // "unknown"')
-PROJECT=$(_memories_resolve_project "$CWD" 2>/dev/null || basename "$CWD")
+PROJECT=$(_memories_resolve_project "$CWD" "$(printf '%s' "${INPUT:-}" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)" 2>/dev/null || true)
 
 # Expand tilde if present
 TRANSCRIPT_PATH="${TRANSCRIPT_PATH/#\~/$HOME}"

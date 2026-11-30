@@ -45,7 +45,7 @@ MSG_CAP="${MEMORIES_EXTRACT_MSG_CAP:-8000}"
 INPUT=$(cat)
 
 CWD=$(echo "$INPUT" | jq -r '.cwd // "unknown"')
-PROJECT=$(_memories_resolve_project "$CWD" 2>/dev/null || basename "$CWD")
+PROJECT=$(_memories_resolve_project "$CWD" "$(printf '%s' "${INPUT:-}" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)" 2>/dev/null || true)
 PROJECT_CONTEXT_FILE=$(mktemp "${TMPDIR:-/tmp}/memories-project-context.XXXXXX") || PROJECT_CONTEXT_FILE=""
 if [ -n "$PROJECT_CONTEXT_FILE" ]; then
   if ! _memories_project_context "${CWD:-}" >"$PROJECT_CONTEXT_FILE" 2>/dev/null; then
