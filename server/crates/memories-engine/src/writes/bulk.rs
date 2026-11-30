@@ -20,6 +20,7 @@ use crate::policy::{
 use crate::rank::PyDateTime;
 use crate::rank::scores::py_round;
 use crate::records::{py_str, truthy};
+use crate::scope::source_matches_scope;
 
 /// `VALID_LINK_TYPES`, sorted as Python prints it.
 const LINK_TYPES: [&str; 5] = [
@@ -217,8 +218,9 @@ impl Writer {
         .await
     }
 
-    /// `delete_by_prefix`: each record whose source starts with `prefix` (a
-    /// plain prefix, with no "/" boundary).
+    /// `delete_by_prefix`: each record whose source is `prefix` or is below
+    /// it at a "/" boundary. v5 used a plain `startswith` (decision
+    /// 2026-11-30-prefix-delete-boundary).
     pub async fn delete_by_prefix(
         &self,
         prefix: &str,
@@ -226,7 +228,7 @@ impl Writer {
         dry_run: bool,
     ) -> Result<Value> {
         self.delete_matching(
-            |s| s.starts_with(prefix),
+            |s| under_prefix(s, prefix),
             skip_snapshot,
             dry_run,
             "pre_delete_prefix",
@@ -627,6 +629,11 @@ impl Writer {
     }
 }
 
+/// A trailing "/" of `prefix` does not change the match.
+fn under_prefix(source: &str, prefix: &str) -> bool {
+    source_matches_scope(source, prefix.trim_end_matches('/'), true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -659,6 +666,16 @@ mod tests {
             near.iter().map(|p| (p.0, p.1)).collect::<Vec<_>>(),
             vec![(0, 1), (1, 4)]
         );
+    }
+
+    #[test]
+    fn prefix_delete_stops_at_a_slash() {
+        for p in ["team/alpha", "team/alpha/"] {
+            assert!(under_prefix("team/alpha", p), "{p}");
+            assert!(under_prefix("team/alpha/sub", p), "{p}");
+            assert!(!under_prefix("team/alphabet", p), "{p}");
+            assert!(!under_prefix("x/team/alpha", p), "{p}");
+        }
     }
 
     #[test]

@@ -580,3 +580,34 @@ async fn smart_import_keeps_the_newer_record_of_a_borderline_match() {
     assert_eq!(t.export("", ADMIN).await.len(), 3);
     t.cleanup().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Qdrant server and the embedder: set QDRANT_TEST_URL and ORT_DYLIB_PATH"]
+async fn ready_compares_the_store_count_with_the_catalog() {
+    let t = setup("ready").await;
+    let ready = |q: u64, m: u64| json!({"ready": true, "status": "ready", "qdrant_count": q, "metadata_count": m});
+    let (s, r) = t.json("GET", "/health/ready", "", Value::Null).await;
+    assert_eq!((s, r), (StatusCode::OK, ready(0, 0)));
+
+    let (_, r) = t
+        .json(
+            "POST",
+            "/memory/add",
+            ADMIN,
+            json!({"text": "A record for the ready check.", "source": "learning/ready"}),
+        )
+        .await;
+    let id = r["id"].as_u64().unwrap();
+    let (s, r) = t.json("GET", "/health/ready", "", Value::Null).await;
+    assert_eq!((s, r), (StatusCode::OK, ready(1, 1)));
+
+    // The store has a record that the catalog does not have.
+    t.state.engine.get().unwrap().catalog_mut().remove(id);
+    let (s, r) = t.json("GET", "/health/ready", "", Value::Null).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        r,
+        json!({"detail": {"ready": false, "status": "degraded", "qdrant_count": 1, "metadata_count": 0}})
+    );
+    t.cleanup().await;
+}

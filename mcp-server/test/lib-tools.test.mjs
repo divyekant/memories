@@ -1633,3 +1633,48 @@ test('a trusted project backends.yaml resolves only MEMORIES_ variables', async 
     delete process.env.SECRET_TOKEN_FOR_TEST;
   }
 });
+
+test('memory_delete_by_source needs a "/" prefix, shows the dry-run count, and deletes only on confirm', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mem-delete-by-source-'));
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push({ url: String(url), method: options.method || 'GET', body });
+    if (String(url).endsWith('/memory/delete-by-prefix')) {
+      return new Response(JSON.stringify({ count: 2, would_delete: [1, 2] }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ count: 2 }), { status: 200 });
+  };
+  const server = buildServer({ cwd: dir, url: 'http://backend.test', apiKey: 'secret', fetchImpl, skipFileConfig: true });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'test-client', version: '1.0.0' });
+  await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+  try {
+    for (const source of ['claude-code', '/', '//']) {
+      const bad = await client.callTool({ name: 'memory_delete_by_source', arguments: { source } });
+      assert.equal(bad.isError, true, source);
+    }
+    assert.equal(calls.length, 0);
+
+    const preview = await client.callTool({ name: 'memory_delete_by_source', arguments: { source: 'claude-code/memories' } });
+    assert.equal(preview.isError, undefined);
+    assert.match(preview.content[0].text, /2 memories/);
+    assert.match(preview.content[0].text, /confirm/);
+    assert.deepEqual(calls, [{
+      url: 'http://backend.test/memory/delete-by-prefix',
+      method: 'POST',
+      body: { source_prefix: 'claude-code/memories', dry_run: true },
+    }]);
+
+    calls.length = 0;
+    const done = await client.callTool({ name: 'memory_delete_by_source', arguments: { source: 'claude-code/memories', confirm: true } });
+    assert.equal(done.isError, undefined);
+    assert.match(done.content[0].text, /Deleted 2 memories/);
+    assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), [
+      'DELETE http://backend.test/memories?source=claude-code%2Fmemories',
+    ]);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});

@@ -151,5 +151,20 @@
       }
     },
     "reason": "Python deleted the records, then its audit call did len() of an int: the JSON 500 and no audit row."
+  },
+  {
+    "case": "dbp-sibling-dry",
+    "route": "POST /memory/delete-by-prefix",
+    "python": {
+      "status": 200
+    },
+    "rust": {
+      "status": 200,
+      "body": {
+        "count": 0,
+        "would_delete": []
+      }
+    },
+    "reason": "Python matched the prefix with startswith, so \"a/b\" also deleted \"a/bc\". Rust matches the prefix and each source below it at a \"/\" boundary. DELETE /memories?source= has the same rule. Decision 2026-11-30-prefix-delete-boundary."
   }
 ]

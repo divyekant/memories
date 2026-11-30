@@ -139,9 +139,10 @@ async fn bulk_deletes_keep_the_python_match_rules() {
     let dry = w.delete_by_source("team/alpha", false, true).await.unwrap();
     assert_eq!(ids(&dry["would_delete"]), vec![r[0], r[1], r[2], r[5]]);
     assert_eq!(dry["count"], 4);
-    // Prefix: the source starts with "team/alpha" (no "/" boundary).
+    // Prefix: "team/alpha" and each source below it, at a "/" boundary
+    // (decision 2026-11-30-prefix-delete-boundary). Not "team/alphabet".
     let dry = w.delete_by_prefix("team/alpha", false, true).await.unwrap();
-    assert_eq!(ids(&dry["would_delete"]), vec![r[0], r[1], r[5]]);
+    assert_eq!(ids(&dry["would_delete"]), vec![r[0], r[1]]);
     let none = w.delete_by_prefix("nothing", false, true).await.unwrap();
     assert_eq!(none, json!({"count": 0, "would_delete": []}));
     assert_eq!(
@@ -150,17 +151,17 @@ async fn bulk_deletes_keep_the_python_match_rules() {
     );
 
     let done = w.delete_by_prefix("team/alpha", true, false).await.unwrap();
-    assert_eq!(done, json!({"deleted_count": 3}));
-    assert!(!s.exists(r[0]) && !s.exists(r[1]) && !s.exists(r[5]));
+    assert_eq!(done, json!({"deleted_count": 2}));
+    assert!(!s.exists(r[0]) && !s.exists(r[1]));
     assert!(
-        s.exists(r[2]) && s.exists(r[4]),
-        "substring match and pinned stay"
+        s.exists(r[2]) && s.exists(r[4]) && s.exists(r[5]),
+        "substring match, pinned and sibling prefix stay"
     );
 
     // A snapshot goes into the manifest unless skip_snapshot.
     let done = w.delete_by_source("alpha", false, false).await.unwrap();
-    assert_eq!(done, json!({"deleted_count": 1}));
-    assert!(!s.exists(r[2]) && s.exists(r[4]) && s.exists(r[3]));
+    assert_eq!(done, json!({"deleted_count": 2}));
+    assert!(!s.exists(r[2]) && !s.exists(r[5]) && s.exists(r[4]) && s.exists(r[3]));
     let manifest: Value =
         serde_json::from_slice(&std::fs::read(s.dir.join("snapshots/manifest.json")).unwrap())
             .unwrap();

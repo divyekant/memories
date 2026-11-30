@@ -107,10 +107,18 @@ def _delete_cases():
         c("dbs-mid-dry", "POST", "/memory/delete-by-source", json={"source_pattern": "voltis/meet", "dry_run": True}),
         c("dbs-mid", "POST", "/memory/delete-by-source", json={"source_pattern": "voltis/meet", "skip_snapshot": True}),
         _inventory(1),
-        # A prefix with no "/" boundary: "admin" also matches "admin-dashboard".
-        c("dbp-dry", "POST", "/memory/delete-by-prefix",
+        # A prefix that is not at a "/" boundary. Python matches the three sources
+        # "config/a..." below; Rust matches none. See parity/intended.json.
+        c("dbp-sibling-dry", "POST", "/memory/delete-by-prefix",
           json={"source_prefix": "eval/graph/synth/config/a", "dry_run": True}),
-        c("dbp", "POST", "/memory/delete-by-prefix", json={"source_prefix": "eval/graph/synth/config/a"}),
+        # The same three sources, one prefix each, so that the next cases see the same records.
+        c("dbp-dry", "POST", "/memory/delete-by-prefix",
+          json={"source_prefix": "eval/graph/synth/config/admin-dashboard", "dry_run": True}),
+        c("dbp", "POST", "/memory/delete-by-prefix", json={"source_prefix": "eval/graph/synth/config/admin-dashboard"}),
+        c("dbp-2", "POST", "/memory/delete-by-prefix",
+          json={"source_prefix": "eval/graph/synth/config/analytics-pipeline", "skip_snapshot": True}),
+        c("dbp-3", "POST", "/memory/delete-by-prefix",
+          json={"source_prefix": "eval/graph/synth/config/auth-service", "skip_snapshot": True}),
         _inventory(2),
         # A substring of sources that is not their prefix deletes nothing.
         c("dbp-none", "POST", "/memory/delete-by-prefix", json={"source_prefix": "voltis", "skip_snapshot": True}),
