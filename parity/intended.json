@@ -162,6 +162,7 @@
       "status": 200,
       "body": {
         "count": 0,
+        "success": true,
         "would_delete": []
       }
     },
