@@ -342,6 +342,7 @@ fn log_outcome(state: &AppState, source: &str, result: &Value) {
         links_created: result["links_created"]
             .as_array()
             .map_or(0, |a| a.len() as i64),
+        gated: n("gated_count"),
     });
     let Some(provider) = &state.extract.provider else {
         return;

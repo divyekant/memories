@@ -135,6 +135,21 @@ def _delete_cases():
     ]
 
 
+def _duplicate_cases():
+    """Findings 1 and 10 (2026-11-30): the duplicate check of an add reads only the
+    target source, and "identical" needs equal text. See parity/intended.json."""
+    text = "Parity: Drive backup retention for the vault is {}."
+    return [
+        c("dup-seed", "POST", "/memory/add", json={"text": text.format("7 days"), "source": "codex/parity-b"}),
+        # Another source: Python archives the codex record or skips the add.
+        c("dup-other-source", "POST", "/memory/add",
+          json={"text": text.format("1 day"), "source": "claude-code/parity-a", "on_duplicate": "supersede"}),
+        # Same source, one value changed (0.99). Python archives the nearest record of any source.
+        c("dup-changed-value", "POST", "/memory/add",
+          json={"text": text.format("3 days"), "source": "codex/parity-b", "on_duplicate": "supersede"}),
+    ]
+
+
 def build():
     keys = [x for x in scenario._key_cases() if x["name"] in ("keys-create-ro", "keys-create-rw", "keys-update")]
-    return scenario.fill(seed.build() + keys + _error_cases() + _delete_cases())
+    return scenario.fill(seed.build() + keys + _error_cases() + _delete_cases() + _duplicate_cases())
