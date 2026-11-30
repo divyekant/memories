@@ -298,6 +298,8 @@ test_claude_memory_hooks.py::test_repo_hooks_stand_down_when_the_plugin_is_insta
 test_claude_memory_hooks.py::test_repo_hooks_stand_down_for_installer_written_hooks_too	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_repo_wiring_omits_the_config_guard	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_env_file_does_not_clobber_environment_supplied_url	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_untrusted_project_backends_file_gets_no_request	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_trusted_project_backends_file_resolves_only_memories_variables	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_admin_commands.py::TestAdminStats::test_stats	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_admin_commands.py::TestAdminHealth::test_health	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_admin_commands.py::TestAdminHealth::test_health_connection_error	client			tests a client with a fake server; parity/clients.py runs the client live
@@ -1965,13 +1967,23 @@ test_worktree_project.py::test_worktree_resolves_to_main_repo_name	client			test
 test_worktree_project.py::test_repo_root_resolves_to_own_name	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_repo_subdir_resolves_to_repo_name	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_non_git_dir_resolves_to_basename	client			tests a client with a fake server; parity/clients.py runs the client live
-test_worktree_project.py::test_empty_cwd_resolves_to_unknown	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_empty_cwd_is_unscoped	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_project_declaration_fixtures_are_strict	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_project_declaration_in_worktree_uses_main_repository_boundary	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_project_context_binds_to_the_same_worktree_backend_as_normal_routing	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_project_context_accepts_quoted_and_commented_backend_scalars	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_project_context_requires_managed_principal	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_project_context_rejects_missing_or_invalid_backend_config	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_explicit_env_wins	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_cloud_folder_with_one_repo	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_cloud_folder_with_five_repos_uses_touched_repo	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_cloud_folder_with_five_repos_and_no_hint_is_unscoped	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_cloud_folder_with_five_repos_recalls_all	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_recall_list_is_the_single_project_when_known	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_projects_folder_uses_touched_repo	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_generic_names_are_refused	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_removed_worktree_resolves_to_repo_from_path	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_every_hook_uses_the_resolver	client			tests a client with a fake server; parity/clients.py runs the client live
 test_write_doctrine.py::TestSupersedeArchivesNotDeletes::test_supersede_archives_old_and_links_new	internals			calls Python code with no HTTP request: memory_engine.py, project_memory.py
 test_write_doctrine.py::TestSupersedeArchivesNotDeletes::test_supersede_keeps_original_when_add_fails	internals			calls Python code with no HTTP request: memory_engine.py, project_memory.py
 test_write_doctrine.py::TestAddWithDoctrine::test_correction_supersedes_original	internals			calls Python code with no HTTP request: memory_engine.py, project_memory.py
