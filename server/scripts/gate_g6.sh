@@ -42,9 +42,11 @@ PYTHON=.venv/bin/python PARITY_PYTHON_QDRANT_URL="$QDRANT_URL" QDRANT_COLLECTION
   parity/run_python_server.sh "$work/py-data" "$py_port" >> "$work/python.log" 2>&1 &
 pids+=($!)
 # The same settings as parity/run_python_server.sh, so that the two servers agree.
+# DUPLICATE_SAME_SOURCE=false keeps the v5 duplicate rules (decision 2026-11-30-duplicate-same-source).
 API_KEY="$key" DATA_DIR="$work/rust-data" QDRANT_COLLECTION="$collection" UI_DIR="$PWD/webui" \
   WORKSPACE_DIR="$PWD/parity/workspace" USAGE_TRACKING=true AUDIT_LOG=true \
   EXTRACT_PROVIDER=ollama OLLAMA_URL=http://127.0.0.1:9 MAINTENANCE_ENABLED=false CLOUD_SYNC_ENABLED=false \
+  DUPLICATE_SAME_SOURCE=false \
   "$rust_bin" serve --port "$rust_port" >> "$work/rust.log" 2>&1 &
 pids+=($!)
 for i in 0 1; do
