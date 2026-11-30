@@ -48,8 +48,9 @@ print(",".join(names))
 PY
 )"
 
+# The golden file has the v5 duplicate rules (decision 2026-11-30-duplicate-same-source).
 API_KEY="parity-admin-key" DATA_DIR="$work/data" AUDIT_LOG=true QDRANT_COLLECTION="$collection" \
-  "$rust_bin" serve --port "$port" >> "$work/rust.log" 2>&1 &
+  DUPLICATE_SAME_SOURCE=false "$rust_bin" serve --port "$port" >> "$work/rust.log" 2>&1 &
 pid=$!
 for _ in $(seq 1 180); do
   curl -sf "http://127.0.0.1:$port/health" > /dev/null && break
