@@ -1085,7 +1085,7 @@ pub async fn commit(
         Err(ExecError::Policy(m)) => {
             Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, m).into_response())
         }
-        Err(ExecError::Internal(m)) => {
+        Err(ExecError::Internal(m) | ExecError::Retry(m)) => {
             tracing::error!(error = %m, "extract commit failed");
             Err(internal_error())
         }

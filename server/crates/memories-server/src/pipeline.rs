@@ -121,6 +121,8 @@ pub enum ExecError {
     Policy(String),
     /// Another exception outside the per-action `try` (Python: HTTP 500).
     Internal(String),
+    /// In a job: a store error on each action. Another try can work.
+    Retry(String),
 }
 
 impl From<ExecError> for PipelineError {
@@ -134,6 +136,7 @@ impl From<ExecError> for PipelineError {
                 error: m,
                 result: None,
             },
+            ExecError::Retry(m) => PipelineError::Retry(m),
         }
     }
 }
@@ -609,11 +612,19 @@ impl Exec<'_> {
                 f => py_str(f),
             };
             if let Err(e) = self.one(&act, action, fact, &fact_text, &mut out).await {
+                if matches!(e, WriteError::Engine(_) | WriteError::Io(_)) {
+                    out.store_errors += 1;
+                }
                 let msg = split(e)?;
                 tracing::error!("Failed to execute {act} for fact: {msg}");
                 out.actions
                     .push(json!({"action": "error", "text": fact_text, "error": msg}));
             }
+        }
+        // A job where each action failed with a store error ends the try, so
+        // the queue retries the job (finding 4). Nothing was written.
+        if self.job_id.is_some() && out.store_errors > 0 && out.store_errors == actions.len() {
+            return Err(ExecError::Retry(as_text(&out.actions[0]["error"])));
         }
         if out.gated > 0 {
             tracing::info!(
@@ -643,6 +654,7 @@ struct Counts {
     conflict: u64,
     fallback: u64,
     gated: u64,
+    store_errors: usize,
 }
 
 // ---- Regex fallback (app.py) ---------------------------------------------------
@@ -934,16 +946,10 @@ async fn run_job(
         );
         return Ok(merge_fallback(&result, fb));
     }
-    // A failed provider call or a write error on each action ends the try, so
-    // the queue retries the job and then marks it failed (finding 4).
+    // A failed provider call ends the try, so the queue retries the job and
+    // then marks it failed (finding 4).
     if result["error"] == "provider_runtime_failure" {
         return Err(PipelineError::Retry(as_text(&result["error_message"])));
-    }
-    if let Some(acts) = result["actions"].as_array()
-        && !acts.is_empty()
-        && acts.iter().all(|a| a["action"] == "error")
-    {
-        return Err(PipelineError::Retry(as_text(&acts[0]["error"])));
     }
     Ok(result)
 }

@@ -25,8 +25,11 @@ dk approved the fix on 2026-11-30.
 - Each provider reads its stop reason. Anthropic `stop_reason: max_tokens`,
   OpenAI `finish_reason: length` and Ollama `done_reason: length` give a
   parse error ("reply cut at the token limit").
-- If each action of the job is an `error` action (for example, the store is
-  down), the try ends.
+- If each action of the job failed with a store error (for example, the store
+  is down), the try ends. Nothing was written, so the next try adds no
+  duplicate. A refused target (another source, a pinned record, a missing
+  record) is the same on each try, so it stays an `error` action and the job
+  completes.
 - The usage table `extraction_outcomes` has a new column `error`. A job that
   fails for good writes one row with the error and 0 for each count.
   `GET /metrics/extraction-quality` shows `failed` in `totals` and in each

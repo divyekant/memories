@@ -280,3 +280,35 @@ async fn the_gate_reads_the_job_source_and_supersedes_a_changed_value() {
     assert_eq!(new.source.as_deref(), Some("ex/proj"));
     let _ = w.engine.store.delete_collection().await;
 }
+
+/// Finding 4 (2026-11-30): in a job, only store errors on each action end the
+/// try. A refused target is the same on each try, so the job completes.
+#[tokio::test]
+#[ignore = "needs a Qdrant server and the embedder: set QDRANT_TEST_URL and ORT_DYLIB_PATH"]
+async fn a_job_retries_store_errors_but_not_refused_targets() {
+    use memories_server::pipeline::ExecError;
+
+    let (w, engine, dir) = writer("retry").await;
+    let other = add(&w, "The other project deploys on Fridays.", "other/project").await;
+    let facts = vec![json!({"text": "This project deploys on Tuesdays.", "category": "decision"})];
+    let exec = Exec {
+        writer: &w,
+        source: "eval/mine",
+        allowed: None,
+        trusted: None,
+        job_id: Some("job-1"),
+        document_at: None,
+        gate: false,
+        threshold: 0.0,
+        foreign_add: false,
+    };
+    let refused = actions(json!([{"action": "CONFLICT", "fact_index": 0, "old_id": other}]));
+    let r = exec.run(&refused, &facts).await.unwrap();
+    assert_eq!(r["actions"][0]["action"], "error", "{r}");
+
+    engine.store.delete_collection().await.unwrap();
+    let add_one = actions(json!([{"action": "ADD", "fact_index": 0}]));
+    let r = exec.run(&add_one, &facts).await;
+    assert!(matches!(r, Err(ExecError::Retry(_))), "{r:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
