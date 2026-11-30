@@ -150,6 +150,21 @@ def _duplicate_cases():
     ]
 
 
+def _extract_failure_cases():
+    """Finding 4 (2026-11-30): the provider is on a closed port. Python completes the job
+    with an error result (rule W7). Rust retries it, then marks it failed. Rust also adds
+    `gated` and `failed` to the extraction metrics. See parity/intended.json."""
+    return [
+        c("quality-new-keys", "GET", "/metrics/extraction-quality", query="period=all"),
+        c("extract-fail-202", "POST", "/memory/extract",
+          json={"messages": "User: the cache TTL is 5 minutes.\nAssistant: Noted.", "source": "claude-code/parity-a"},
+          save={"fail_job": "job_id"}),
+        c("extract-fail-job", "GET", "/memory/extract/{{fail_job}}", route="GET /memory/extract/{job_id}",
+          until={"path": "status", "in": ["completed", "failed"], "timeout_s": 90}),
+    ]
+
+
 def build():
     keys = [x for x in scenario._key_cases() if x["name"] in ("keys-create-ro", "keys-create-rw", "keys-update")]
-    return scenario.fill(seed.build() + keys + _error_cases() + _delete_cases() + _duplicate_cases())
+    return scenario.fill(seed.build() + keys + _error_cases() + _delete_cases() + _duplicate_cases()
+                         + _extract_failure_cases())

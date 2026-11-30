@@ -80,6 +80,7 @@ fn row(method: &str, a: &Value) -> (Row, &'static str) {
                 fallback: i(a, "fallback"),
                 links_created: i(a, "links_created"),
                 gated: i(a, "gated"),
+                error: s(a, "error"),
             },
             "extraction_outcomes",
         ),
@@ -150,7 +151,7 @@ fn read(u: &Usage, method: &str, a: &Value) -> Value {
 
 /// The Rust-only keys of `/metrics/extraction-quality` (2026-11-30), which
 /// the Python fixture does not have.
-const RUST_ONLY: &[&str] = &["gated"];
+const RUST_ONLY: &[&str] = &["gated", "failed"];
 
 fn without_rust_only(mut v: Value) -> Value {
     let strip = |m: &mut Value| {
@@ -314,6 +315,7 @@ async fn extraction_quality_counts_gate_drops_apart_from_noops() {
         fallback: 0,
         links_created: 0,
         gated: 1,
+        error: String::new(),
     });
     u.flush().await;
     let q = u.extraction_quality("all").unwrap();

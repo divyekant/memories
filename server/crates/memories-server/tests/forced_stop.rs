@@ -80,7 +80,8 @@ async fn a_kill_with_100_queued_jobs_loses_no_job() {
     child.kill().unwrap(); // SIGKILL: no shutdown code runs.
     child.wait().unwrap();
 
-    // Restart with a provider on a closed port: each job ends as in Python (rule W7).
+    // Restart with a provider on a closed port: each job uses its three tries,
+    // then fails (finding 4; Python completed it, rule W7).
     // Each provider call on a closed port takes about 1.5 s (two retries), so
     // more workers run the 101 jobs.
     let closed = format!("http://127.0.0.1:{}", free_port());
@@ -93,8 +94,14 @@ async fn a_kill_with_100_queued_jobs_loses_no_job() {
         loop {
             let (code, job) = get(&http, format!("{base}/memory/extract/{id}")).await;
             assert_eq!(code, 200, "job {id} is lost: {job}");
-            if job["status"] == "completed" {
-                assert_eq!(job["result"]["error"], "provider_runtime_failure");
+            if job["status"] == "failed" {
+                assert!(
+                    job["error"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("LLM request failed"),
+                    "{job}"
+                );
                 break;
             }
             assert!(Instant::now() < deadline, "job {id} did not finish: {job}");

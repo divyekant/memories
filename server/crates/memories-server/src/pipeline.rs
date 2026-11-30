@@ -934,6 +934,17 @@ async fn run_job(
         );
         return Ok(merge_fallback(&result, fb));
     }
+    // A failed provider call or a write error on each action ends the try, so
+    // the queue retries the job and then marks it failed (finding 4).
+    if result["error"] == "provider_runtime_failure" {
+        return Err(PipelineError::Retry(as_text(&result["error_message"])));
+    }
+    if let Some(acts) = result["actions"].as_array()
+        && !acts.is_empty()
+        && acts.iter().all(|a| a["action"] == "error")
+    {
+        return Err(PipelineError::Retry(as_text(&acts[0]["error"])));
+    }
     Ok(result)
 }
 
@@ -1055,7 +1066,7 @@ impl Job<'_> {
         // Stage 2: AUDN.
         let w = self.w()?;
         let similar = self.similar(w, &facts).await;
-        let (decisions, audn_tokens) = self.audn(&facts, &similar, rules).await;
+        let (decisions, audn_tokens) = self.audn(&facts, &similar, rules).await?;
         let fact_values: Vec<Value> = facts.iter().map(Fact::to_json).collect();
 
         if p.get("dry_run").is_some_and(truthy) {
@@ -1171,14 +1182,14 @@ impl Job<'_> {
         out
     }
 
-    /// `run_audn` with an LLM. A failed call or reply gives a fallback add
-    /// for each fact.
+    /// `run_audn` with an LLM. A retryable provider error ends the try.
+    /// Another failed call or reply gives a fallback add for each fact.
     async fn audn(
         &self,
         facts: &[Fact],
         similar: &[Vec<Value>],
         rules: Option<&Value>,
-    ) -> (Vec<Map<String, Value>>, Value) {
+    ) -> Result<(Vec<Map<String, Value>>, Value), PipelineError> {
         let c = &self.cfg;
         let prompt = text::audn_prompt(
             facts,
@@ -1189,12 +1200,13 @@ impl Job<'_> {
             c.similar_per_fact,
         );
         let reply = match self.provider.complete(AUDN_SYSTEM, &prompt).await {
+            Err(e) if e.is_retryable() => return Err(engine_retry(e)),
             Err(e) => Err(e.to_string()),
             Ok(r) => {
                 text::parse_decisions(&r.text).map(|d| (d, tokens(r.input_tokens, r.output_tokens)))
             }
         };
-        match reply {
+        Ok(match reply {
             Ok(r) => r,
             Err(e) => {
                 tracing::error!("AUDN cycle failed: {e}");
@@ -1208,7 +1220,7 @@ impl Job<'_> {
                     .collect();
                 (all, tokens(0, 0))
             }
-        }
+        })
     }
 
     fn debug_trace(

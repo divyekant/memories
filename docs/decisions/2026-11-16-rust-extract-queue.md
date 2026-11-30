@@ -63,7 +63,9 @@ Rules:
   but its queue held only 40 jobs. With 10,000 queued jobs, that rule would
   delete each result at once.
 - A provider failure inside the pipeline is a `completed` job with an error
-  result, as in Python (rule W7). It does not use a try.
+  result, as in Python (rule W7). It does not use a try. Changed on
+  2026-11-30: the job uses its tries, then fails
+  (`2026-11-30-extract-failure-retry.md`).
 
 ## Settings
 

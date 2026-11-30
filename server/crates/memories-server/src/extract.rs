@@ -275,17 +275,18 @@ async fn worker(state: Arc<AppState>, pipeline: Arc<dyn Pipeline>, id: u64) {
             }
         }
         let delay = ex.cfg.retry_delay * job.attempts;
-        let mut done = Ok(());
+        let mut done = Ok(false);
         for n in 0..WRITE_TRIES {
             let (id2, out) = (job_id.clone(), outcome.clone());
+            // `Ok(true)`: the job is failed for good.
             done = blocking(&ex.queue, move |q| match out {
-                Ok(result) => q.complete(&id2, &utc_now_iso(), result),
-                Err(PipelineError::Retry(err)) => q
-                    .fail(&id2, &utc_now_iso(), &err, MAX_TRIES, delay)
-                    .map(drop),
-                Err(PipelineError::Fatal { error, result }) => {
-                    q.fail_now(&id2, &utc_now_iso(), &error, result)
+                Ok(result) => q.complete(&id2, &utc_now_iso(), result).map(|_| false),
+                Err(PipelineError::Retry(err)) => {
+                    q.fail(&id2, &utc_now_iso(), &err, MAX_TRIES, delay)
                 }
+                Err(PipelineError::Fatal { error, result }) => q
+                    .fail_now(&id2, &utc_now_iso(), &error, result)
+                    .map(|_| true),
             })
             .await;
             if done.is_ok() {
@@ -293,9 +294,18 @@ async fn worker(state: Arc<AppState>, pipeline: Arc<dyn Pipeline>, id: u64) {
             }
             tokio::time::sleep(Duration::from_millis(200 << n)).await;
         }
-        if let Err(e) = done {
-            // The job stays `running`; the next start puts it back in the queue.
-            tracing::error!(job_id, error = %e, "state.db: cannot write the job result");
+        match (done, &outcome) {
+            (
+                Ok(true),
+                Err(PipelineError::Retry(err) | PipelineError::Fatal { error: err, .. }),
+            ) => {
+                log_failure(&state, &source, err);
+            }
+            (Err(e), _) => {
+                // The job stays `running`; the next start puts it back in the queue.
+                tracing::error!(job_id, error = %e, "state.db: cannot write the job result");
+            }
+            _ => {}
         }
         trim(ex).await;
     }
@@ -314,6 +324,25 @@ fn completed(state: &AppState, job_id: &str, source: &str, result: &Value) {
             "conflict_count": count("conflict_count"),
         }),
     );
+}
+
+/// The usage row of a failed job: its error, and 0 for each count.
+fn log_failure(state: &AppState, source: &str, error: &str) {
+    if let Some(u) = &state.usage {
+        u.log(Row::Outcome {
+            source: source.to_string(),
+            extracted: 0,
+            stored: 0,
+            updated: 0,
+            deleted: 0,
+            noop: 0,
+            conflict: 0,
+            fallback: 0,
+            links_created: 0,
+            gated: 0,
+            error: error.to_string(),
+        });
+    }
 }
 
 /// The usage rows of a finished extraction: the outcome, and the tokens of
@@ -343,6 +372,7 @@ fn log_outcome(state: &AppState, source: &str, result: &Value) {
             .as_array()
             .map_or(0, |a| a.len() as i64),
         gated: n("gated_count"),
+        error: String::new(),
     });
     let Some(provider) = &state.extract.provider else {
         return;
