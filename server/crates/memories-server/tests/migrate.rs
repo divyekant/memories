@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use memories_server::migrate::{self, DONE_HASH, Embed, Options, Stores};
+use memories_server::migrate::{self, DONE_HASH, Embed, Options, STARTED_HASH, Stores};
 use memories_store::{QdrantSettings, QdrantStore, StateDb, StoredVectors};
 use memories_types::Record;
 use qdrant_client::Qdrant;
@@ -245,15 +245,20 @@ async fn two_runs_give_the_same_collection_and_the_old_data_does_not_change() {
     assert_eq!(again["status"], "up_to_date");
     assert_eq!(t.snapshot().await, first);
 
-    // Second full run with no record of the first: the same collection.
+    // A new state.db (no record of a run) and records in memories_v2: the
+    // run stops, in each mode, and memories_v2 does not change.
     t.new_state("second");
-    let again = t.migrate(&all()).await.unwrap();
-    assert_eq!(again["written"], 0, "{again}");
+    for shadow in [false, true] {
+        let err = t.migrate(&Options { shadow, ..all() }).await.unwrap_err();
+        assert!(err.contains("no record of a migration"), "{err}");
+    }
+    assert_eq!(t.state.get_meta(STARTED_HASH).unwrap(), None);
     assert_eq!(t.snapshot().await, first);
 
-    // A shadow run (shadow state, P6-2) writes each record again: still the
-    // same collection.
+    // A shadow run (shadow state, P6-2) of an unfinished run writes each
+    // record again: still the same collection.
     t.new_state("shadow");
+    t.state.set_meta(&[(STARTED_HASH, &sha)]).unwrap();
     let shadow = t
         .migrate(&Options {
             shadow: true,
@@ -337,6 +342,12 @@ async fn only_shadow_mode_replaces_or_deletes_records() {
     assert!(t.new.get(999_999).await.unwrap().is_some());
 
     t.new_state("again");
+    let err = t.migrate(&all()).await.unwrap_err();
+    assert!(err.contains("no record of a migration"), "{err}");
+    // An unfinished run of the same file continues.
+    t.state
+        .set_meta(&[(STARTED_HASH, &t.metadata_sha())])
+        .unwrap();
     let err = t.migrate(&all()).await.unwrap_err();
     assert!(err.contains("verify failed"), "{err}");
     assert!(err.contains("999999"), "{err}");
