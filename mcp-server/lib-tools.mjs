@@ -1434,13 +1434,26 @@ export function buildServer({ url, apiKey, client, fetchImpl, skipFileConfig = f
 
   server.tool(
     "memory_delete_by_source",
-    "Delete all memories whose source starts with a given prefix. Returns count of deleted. Use for bulk cleanup of an entire source/project.",
+    "Delete all memories under a source prefix: the exact source and each source below it at a '/' boundary ('a/b' matches 'a/b' and 'a/b/c', not 'a/bc'). The first call returns the count only. Call again with confirm: true to delete. The server makes a snapshot before the delete.",
     {
-      source: z.string().min(1).describe("Source prefix to match (e.g. 'old-project/' deletes all memories from that project)"),
+      source: z.string().min(1)
+        .refine((s) => s.includes("/") && /[^/]/.test(s), "The prefix must have a '/' and a name, for example 'claude-code/old-project'.")
+        .describe("Source prefix to match (e.g. 'claude-code/old-project' deletes all memories of that project)"),
+      confirm: z.boolean().optional().describe("Set true to delete. Without it, the tool returns the count only."),
     },
-    async ({ source }) => {
-      // Auto-snapshot before bulk delete (no opt-out for agents)
-      await memoriesRequest("/snapshots", { method: "POST" }, "manage");
+    async ({ source, confirm }) => {
+      if (!confirm) {
+        const dry = await memoriesRequest("/memory/delete-by-prefix", {
+          method: "POST",
+          body: JSON.stringify({ source_prefix: source, dry_run: true }),
+        }, "manage");
+        return {
+          content: [{
+            type: "text",
+            text: `${dry.count ?? 0} memories match source prefix "${source}". Nothing is deleted. Call again with confirm: true to delete them.`,
+          }],
+        };
+      }
 
       const data = await memoriesRequest(`/memories?source=${encodeURIComponent(source)}`, {
         method: "DELETE",
