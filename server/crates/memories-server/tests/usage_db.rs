@@ -79,6 +79,8 @@ fn row(method: &str, a: &Value) -> (Row, &'static str) {
                 conflict: i(a, "conflict"),
                 fallback: i(a, "fallback"),
                 links_created: i(a, "links_created"),
+                gated: i(a, "gated"),
+                error: s(a, "error"),
             },
             "extraction_outcomes",
         ),
@@ -147,13 +149,35 @@ fn read(u: &Usage, method: &str, a: &Value) -> Value {
     .unwrap()
 }
 
+/// The Rust-only keys of `/metrics/extraction-quality` (2026-11-30), which
+/// the Python fixture does not have.
+const RUST_ONLY: &[&str] = &["gated", "failed"];
+
+fn without_rust_only(mut v: Value) -> Value {
+    let strip = |m: &mut Value| {
+        if let Some(o) = m.as_object_mut() {
+            for k in RUST_ONLY {
+                o.remove(*k);
+            }
+        }
+    };
+    strip(&mut v["totals"]);
+    if let Some(by) = v.get_mut("by_source").and_then(Value::as_object_mut) {
+        by.values_mut().for_each(strip);
+    }
+    v
+}
+
 fn check_reads(u: &Usage) {
     let expected = load("expected.json");
     let reads = load("reads.json");
     let mut bad = Vec::new();
     for r in reads.as_array().unwrap() {
         let name = r["name"].as_str().unwrap();
-        let got = read(u, r["method"].as_str().unwrap(), &r["args"]);
+        let mut got = read(u, r["method"].as_str().unwrap(), &r["args"]);
+        if r["method"] == "get_extraction_quality" {
+            got = without_rust_only(got);
+        }
         if got != expected[name] {
             bad.push(format!(
                 "{name}:\n  python {}\n  rust   {got}",
@@ -274,4 +298,30 @@ fn migrates_a_usage_db_from_before_v5_7_2() {
     }
     let out = u.usage("all", "").unwrap();
     assert_eq!(out["operations"]["add"]["by_client"]["(unknown)"], 2);
+}
+
+#[tokio::test]
+async fn extraction_quality_counts_gate_drops_apart_from_noops() {
+    let dir = common::temp_dir();
+    let u = Usage::open(&dir.join("usage.db")).unwrap();
+    u.log(Row::Outcome {
+        source: "claude-code/a".into(),
+        extracted: 3,
+        stored: 1,
+        updated: 0,
+        deleted: 0,
+        noop: 2,
+        conflict: 0,
+        fallback: 0,
+        links_created: 0,
+        gated: 1,
+        error: String::new(),
+    });
+    u.flush().await;
+    let q = u.extraction_quality("all").unwrap();
+    assert_eq!(
+        (&q["totals"]["noop"], &q["totals"]["gated"]),
+        (&json!(2), &json!(1))
+    );
+    assert_eq!(q["by_source"]["claude-code/a"]["gated"], 1);
 }

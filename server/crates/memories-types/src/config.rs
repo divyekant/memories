@@ -16,7 +16,8 @@ use Use::{NotUsed, Supported};
 
 /// Each environment variable of the Python server v5.19.0 (all modules that
 /// the server imports), and `FORWARDED_ALLOW_IPS` of uvicorn. A task that
-/// ports a feature changes the state of its variables to `Supported`.
+/// ports a feature changes the state of its variables to `Supported`. A
+/// variable marked "Rust only" is new in v6.
 pub const VARS: &[(&str, Use)] = &[
     ("ANTHROPIC_API_KEY", Supported),
     ("ANTHROPIC_AUTH", Supported),
@@ -36,6 +37,8 @@ pub const VARS: &[(&str, Use)] = &[
     ("CLOUD_SYNC_SECRET_KEY", NotUsed),
     ("DATA_DIR", Supported),
     ("DOCTRINE_IDENTICAL_THRESHOLD", Supported),
+    // Rust only: the duplicate checks read only the target source (2026-11-30).
+    ("DUPLICATE_SAME_SOURCE", Supported),
     ("EMBEDDER_AUTO_RELOAD_CHECK_SEC", NotUsed),
     ("EMBEDDER_AUTO_RELOAD_ENABLED", NotUsed),
     ("EMBEDDER_AUTO_RELOAD_HIGH_STREAK", NotUsed),

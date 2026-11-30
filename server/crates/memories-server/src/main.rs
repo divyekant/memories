@@ -415,6 +415,8 @@ async fn open_writer(cfg: &Config, state: &AppState) -> Result<Option<Arc<Writer
         .await
         .map_err(|e| e.to_string())?;
     writer.events = state.events.clone();
+    writer.same_source =
+        config::parse_bool(std::env::var("DUPLICATE_SAME_SOURCE").ok().as_deref(), true);
     Ok(Some(Arc::new(writer)))
 }
 

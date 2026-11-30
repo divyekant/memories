@@ -654,3 +654,58 @@ async fn commit_and_profile_routes_check_the_body_and_the_key() {
     let r = send(&st, "GET", "/extraction/profiles", ADMIN, None).await;
     assert_eq!(r.body.as_array().unwrap().len(), 1);
 }
+
+/// Finding 4 (2026-11-30): a provider error or a reply cut at the token limit
+/// uses the tries of the job and ends `failed`, not `completed` with 0 facts.
+#[tokio::test]
+async fn a_failed_extraction_is_retried_then_failed() {
+    use memories_extract::replay::ReplayServer;
+    use memories_server::pipeline::{ExtractPipeline, PipelineConfig};
+
+    let busy = (529, json!({"error": "overloaded"}));
+    let cut = (
+        200,
+        json!({"response": "[{\"category\": \"detail\", \"te", "done_reason": "length"}),
+    );
+    for (reply, calls, error) in [(busy, 9, "HTTP 529"), (cut, 3, "token limit")] {
+        let server = ReplayServer::start(vec![reply; calls], vec![]).await;
+        let url = server.base_url();
+        let env = |k: &str| match k {
+            "EXTRACT_PROVIDER" => Some("ollama".to_string()),
+            "OLLAMA_URL" => Some(url.clone()),
+            _ => None,
+        };
+        let provider = Arc::new(Provider::from_env(None, None, env).unwrap().unwrap());
+        let pipe = Arc::new(ExtractPipeline {
+            provider: provider.clone(),
+            cfg: PipelineConfig::default(),
+        });
+        let ecfg = ExtractConfig {
+            retry_delay: Duration::from_millis(50),
+            ..ExtractConfig::default()
+        };
+        let mut cfg = config(false);
+        cfg.usage_tracking = true;
+        let st = state_with(&cfg, ecfg, Some(provider), Some(pipe));
+        let body = json!({"messages": MESSAGES, "source": "claude-code/x"});
+        let r = send(&st, "POST", "/memory/extract", ADMIN, Some(body)).await;
+        let workers = spawn_workers(&st);
+        let job = wait_done(&st, r.body["job_id"].as_str().unwrap()).await;
+        assert_eq!(job["status"], "failed", "{job}");
+        assert!(job["error"].as_str().unwrap().contains(error), "{job}");
+        assert_eq!(server.requests().len(), calls, "three tries of the job");
+        assert!(completed_events(&st).await.is_empty());
+        // One usage row for the failed job, with its error.
+        let q = send(
+            &st,
+            "GET",
+            "/metrics/extraction-quality?period=all",
+            ADMIN,
+            None,
+        )
+        .await;
+        assert_eq!(q.body["totals"]["failed"], 1, "{}", q.body);
+        assert_eq!(q.body["by_source"]["claude-code/x"]["failed"], 1);
+        workers.iter().for_each(|w| w.abort());
+    }
+}

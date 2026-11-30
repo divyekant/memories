@@ -171,3 +171,112 @@ async fn a_foreign_target_keeps_the_fact_as_a_new_memory() {
     let _ = engine.store.delete_collection().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Findings 1 and 10 (2026-11-30), with the novelty gate on. Returns the
+/// action of each case and the writer.
+async fn gate_cases(name: &str, same_source: bool) -> (Vec<Value>, Writer, i64, i64) {
+    let (mut w, _engine, _dir) = writer(name).await;
+    w.same_source = same_source;
+    let other = add(
+        &w,
+        "Google Drive backup retention for Memories is 7 days.",
+        "other/x",
+    )
+    .await;
+    let pg16 = add(
+        &w,
+        "The staging database is PostgreSQL 16 on the main droplet.",
+        "ex/proj",
+    )
+    .await;
+    add(&w, "Deploys need a second reviewer.", "ex/proj").await;
+    let mut out = Vec::new();
+    let cases = [
+        // The brief's reproduction: the near record is in another project (0.959).
+        (
+            "ex/proj",
+            "Google Drive backup retention for Memories is 1 day.",
+            json!({"action": "ADD"}),
+        ),
+        // UPDATE of a record of another source: fallback add, then the gate.
+        (
+            "ex/two",
+            "Google Drive backup retention for Memories is 3 days.",
+            json!({"action": "UPDATE", "old_id": other, "new_text": "7 days, now 3 days"}),
+        ),
+        // Same source, one value changed (0.992).
+        (
+            "ex/proj",
+            "The staging database is PostgreSQL 17 on the main droplet.",
+            json!({"action": "ADD"}),
+        ),
+        // Same source, same text: a real duplicate.
+        (
+            "ex/proj",
+            "deploys need a second reviewer",
+            json!({"action": "ADD"}),
+        ),
+    ];
+    for (source, text, mut d) in cases {
+        d["fact_index"] = json!(0);
+        let facts = vec![json!({"text": text, "category": "decision"})];
+        let exec = Exec {
+            writer: &w,
+            source,
+            allowed: None,
+            trusted: None,
+            job_id: None,
+            document_at: None,
+            gate: true,
+            threshold: 0.85,
+            foreign_add: true,
+        };
+        let r = exec.run(&actions(json!([d])), &facts).await.unwrap();
+        out.push(r["actions"][0].clone());
+    }
+    (out, w, other, pg16)
+}
+
+#[tokio::test]
+#[ignore = "needs a Qdrant server and the embedder: set QDRANT_TEST_URL and ORT_DYLIB_PATH"]
+async fn the_gate_reads_the_job_source_and_supersedes_a_changed_value() {
+    // v5 rule (DUPLICATE_SAME_SOURCE=false): each case is a gate noop.
+    let (acts, w5, _, _) = gate_cases("gate_v5", false).await;
+    let _ = w5.engine.store.delete_collection().await;
+    let reasons: Vec<_> = acts
+        .iter()
+        .map(|a| (a["action"].clone(), a["reason"].clone()))
+        .collect();
+    assert_eq!(
+        reasons,
+        vec![(json!("noop"), json!("novelty_gate")); 4],
+        "{acts:?}"
+    );
+
+    let (acts, w, other, pg16) = gate_cases("gate_src", true).await;
+    let names: Vec<_> = acts
+        .iter()
+        .map(|a| a["action"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(names, ["add", "fallback_add", "update", "noop"], "{acts:?}");
+    assert_eq!(
+        acts[1]["text"],
+        "Google Drive backup retention for Memories is 3 days."
+    );
+    assert_eq!(
+        (&acts[2]["old_id"], &acts[2]["reason"]),
+        (&json!(pg16), &json!("novelty_gate"))
+    );
+    assert!(acts[2]["similarity"].as_f64().unwrap() >= 0.85);
+    assert_eq!(acts[3]["reason"], "novelty_gate");
+    // The record of the other project stays; the old value is archived.
+    assert!(w.get(other).await.unwrap().field("archived").is_none());
+    assert_eq!(
+        w.get(pg16).await.unwrap().field("archived"),
+        Some(json!(true))
+    );
+    let new = w.get(acts[2]["new_id"].as_i64().unwrap()).await.unwrap();
+    assert_eq!(new.field("supersedes"), Some(json!(pg16)));
+    assert_eq!(new.source.as_deref(), Some("ex/proj"));
+    let _ = w.engine.store.delete_collection().await;
+}

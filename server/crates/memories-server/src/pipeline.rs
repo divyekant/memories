@@ -14,7 +14,7 @@ use memories_engine::policy::{
 use memories_engine::rank::scores::py_round;
 use memories_engine::scope::{Scope, source_matches_prefixes};
 use memories_engine::search::SearchArgs;
-use memories_engine::writes::{NewMemory, Patch, WriteError, Writer, source_of};
+use memories_engine::writes::{NewMemory, Patch, WriteError, Writer, same_text, source_of};
 use memories_extract::provider::Provider;
 use memories_extract::text::{
     self, AUDN_SYSTEM, Fact, FallbackConfig, clean_transcript, py_str, py_type, truthy,
@@ -253,7 +253,7 @@ async fn novel(
     source: &str,
     allowed: Option<&[String]>,
 ) -> Result<(bool, Option<Value>), WriteError> {
-    if is_reserved_namespace_source(source) {
+    if is_reserved_namespace_source(source) || w.same_source {
         w.is_novel(text, threshold, Some(source)).await
     } else {
         policy_novel(&w.engine, text, threshold, allowed).await
@@ -414,29 +414,43 @@ impl Exec<'_> {
         fact_text: &str,
         out: &mut Counts,
     ) -> Result<(), WriteError> {
-        let old_id = get(action, "old_id");
+        let mut old_id = get(action, "old_id");
         // Keep the fact text: `new_text` can hold the words of the other source.
         let foreign = self.foreign(act, old_id).await;
-        let act = if foreign { "FALLBACK_ADD" } else { act };
+        let mut act = if foreign { "FALLBACK_ADD" } else { act };
+        let near;
+        let mut gate_similarity = None;
+        if self.gate && matches!(act, "ADD" | "FALLBACK_ADD") {
+            if let Some(e) = self.source_denied("add") {
+                return Err(e);
+            }
+            let (gated, similar) = self.gate_check(fact_text).await;
+            if gated {
+                let s = similar.unwrap_or_else(|| json!({}));
+                let same = same_text(s["text"].as_str().unwrap_or(""), fact_text);
+                if same || !self.writer.same_source {
+                    out.actions.push(json!({
+                        "action": "noop",
+                        "text": fact_text,
+                        "reason": "novelty_gate",
+                        "existing_id": s.get("id").cloned().unwrap_or(Value::Null),
+                        "similarity": s.get("similarity").cloned().unwrap_or(Value::Null),
+                    }));
+                    out.gated += 1;
+                    return Ok(());
+                }
+                // Similar is not same: a changed value scores up to 0.99, so
+                // the fact supersedes the near record of the job source.
+                near = s["id"].clone();
+                old_id = &near;
+                act = "UPDATE";
+                gate_similarity = Some(s["similarity"].clone());
+            }
+        }
         match act {
             "ADD" | "FALLBACK_ADD" => {
                 if let Some(e) = self.source_denied("add") {
                     return Err(e);
-                }
-                if self.gate {
-                    let (gated, similar) = self.gate_check(fact_text).await;
-                    if gated {
-                        let s = similar.unwrap_or_else(|| json!({}));
-                        out.actions.push(json!({
-                            "action": "noop",
-                            "text": fact_text,
-                            "reason": "novelty_gate",
-                            "existing_id": s.get("id").cloned().unwrap_or(Value::Null),
-                            "similarity": s.get("similarity").cloned().unwrap_or(Value::Null),
-                        }));
-                        out.gated += 1;
-                        return Ok(());
-                    }
                 }
                 let id = self.add(fact_text, self.meta(fact), true).await?;
                 let name = if act == "FALLBACK_ADD" {
@@ -462,9 +476,10 @@ impl Exec<'_> {
                     );
                     return Ok(());
                 }
-                let new_text = action
-                    .get("new_text")
-                    .map_or_else(|| fact_text.to_owned(), as_text);
+                let new_text = match action.get("new_text") {
+                    Some(t) if gate_similarity.is_none() => as_text(t),
+                    _ => fact_text.to_owned(),
+                };
                 if let Some(e) = self.source_denied("update") {
                     return Err(e);
                 }
@@ -490,9 +505,14 @@ impl Exec<'_> {
                 {
                     tracing::debug!("supersedes link {n} -> {o} skipped: {e}");
                 }
-                out.actions.push(json!({
+                let mut a = json!({
                     "action": "update", "old_id": old_id, "text": new_text, "new_id": new_id,
-                }));
+                });
+                if let Some(sim) = gate_similarity {
+                    a["reason"] = json!("novelty_gate");
+                    a["similarity"] = sim;
+                }
+                out.actions.push(a);
                 out.updated += 1;
             }
             "DELETE" => {
@@ -914,6 +934,17 @@ async fn run_job(
         );
         return Ok(merge_fallback(&result, fb));
     }
+    // A failed provider call or a write error on each action ends the try, so
+    // the queue retries the job and then marks it failed (finding 4).
+    if result["error"] == "provider_runtime_failure" {
+        return Err(PipelineError::Retry(as_text(&result["error_message"])));
+    }
+    if let Some(acts) = result["actions"].as_array()
+        && !acts.is_empty()
+        && acts.iter().all(|a| a["action"] == "error")
+    {
+        return Err(PipelineError::Retry(as_text(&acts[0]["error"])));
+    }
     Ok(result)
 }
 
@@ -1035,7 +1066,7 @@ impl Job<'_> {
         // Stage 2: AUDN.
         let w = self.w()?;
         let similar = self.similar(w, &facts).await;
-        let (decisions, audn_tokens) = self.audn(&facts, &similar, rules).await;
+        let (decisions, audn_tokens) = self.audn(&facts, &similar, rules).await?;
         let fact_values: Vec<Value> = facts.iter().map(Fact::to_json).collect();
 
         if p.get("dry_run").is_some_and(truthy) {
@@ -1151,14 +1182,14 @@ impl Job<'_> {
         out
     }
 
-    /// `run_audn` with an LLM. A failed call or reply gives a fallback add
-    /// for each fact.
+    /// `run_audn` with an LLM. A retryable provider error ends the try.
+    /// Another failed call or reply gives a fallback add for each fact.
     async fn audn(
         &self,
         facts: &[Fact],
         similar: &[Vec<Value>],
         rules: Option<&Value>,
-    ) -> (Vec<Map<String, Value>>, Value) {
+    ) -> Result<(Vec<Map<String, Value>>, Value), PipelineError> {
         let c = &self.cfg;
         let prompt = text::audn_prompt(
             facts,
@@ -1169,12 +1200,13 @@ impl Job<'_> {
             c.similar_per_fact,
         );
         let reply = match self.provider.complete(AUDN_SYSTEM, &prompt).await {
+            Err(e) if e.is_retryable() => return Err(engine_retry(e)),
             Err(e) => Err(e.to_string()),
             Ok(r) => {
                 text::parse_decisions(&r.text).map(|d| (d, tokens(r.input_tokens, r.output_tokens)))
             }
         };
-        match reply {
+        Ok(match reply {
             Ok(r) => r,
             Err(e) => {
                 tracing::error!("AUDN cycle failed: {e}");
@@ -1188,7 +1220,7 @@ impl Job<'_> {
                     .collect();
                 (all, tokens(0, 0))
             }
-        }
+        })
     }
 
     fn debug_trace(

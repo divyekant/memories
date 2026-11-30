@@ -126,8 +126,23 @@ pub struct Writer {
     /// At most one keyword vector pass at a time (`refresh`).
     pass: Mutex<()>,
     identical_threshold: f64,
+    /// `DUPLICATE_SAME_SOURCE` (Rust only, default on): the duplicate checks
+    /// read only the target source, and "identical" needs equal text. Off
+    /// gives the v5 rule: all sources, and similarity alone.
+    pub same_source: bool,
     /// `DATA_DIR`: the snapshot manifest is in `snapshots/manifest.json`.
     data_dir: PathBuf,
+}
+
+/// The text with no case, no extra spaces and no end punctuation.
+fn normalized(text: &str) -> String {
+    let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    t.trim_end_matches(['.', '!', ';', ':']).to_lowercase()
+}
+
+/// True if the two texts are equal after [`normalized`].
+pub fn same_text(a: &str, b: &str) -> bool {
+    normalized(a) == normalized(b)
 }
 
 /// `str(meta.get("source", ""))`.
@@ -216,10 +231,16 @@ impl Writer {
             lock: Mutex::new(()),
             pass: Mutex::new(()),
             identical_threshold,
+            same_source: true,
             data_dir,
         };
         writer.repair().await?;
         Ok(writer)
+    }
+
+    /// The `source_exact` of a duplicate check for `m`.
+    fn dup_scope<'a>(&self, m: &'a NewMemory, trusted: bool) -> Option<&'a str> {
+        (self.same_source || trusted).then_some(m.source.as_str())
     }
 
     fn e(&self) -> &Engine {
@@ -335,7 +356,7 @@ impl Writer {
         if deduplicate && self.e().count() > 0 {
             let mut keep = Vec::with_capacity(items.len());
             for m in items {
-                let exact = trusted.map(|_| m.source.as_str());
+                let exact = self.dup_scope(&m, trusted.is_some());
                 if self.is_novel(&m.text, DEDUP_THRESHOLD, exact).await?.0 {
                     keep.push(m);
                 }
@@ -450,7 +471,7 @@ impl Writer {
         validate_project_write(&m.text, &m.source, trusted)?;
         let _g = self.lock.lock().await;
         if on_duplicate != "add" && self.e().count() > 0 {
-            let exact = trusted.map(|_| m.source.as_str());
+            let exact = self.dup_scope(&m, trusted.is_some());
             let (novel, top) = self.is_novel(&m.text, DEDUP_THRESHOLD, exact).await?;
             if let (false, Some(top)) = (novel, top) {
                 let top_id = top["id"].clone();
@@ -463,7 +484,10 @@ impl Writer {
                         "hint": format!("memory {top_id} is pinned; unpin it or supersede deliberately"),
                     }));
                 }
-                let identical = sim >= self.identical_threshold;
+                // A changed value can score 0.99 (gate measurement 2026-11-30).
+                let identical = sim >= self.identical_threshold
+                    && (!self.same_source
+                        || same_text(top["text"].as_str().unwrap_or(""), &m.text));
                 if on_duplicate == "skip" || identical {
                     return Ok(json!({
                         "action": "skipped",
@@ -986,6 +1010,18 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_text_ignores_case_spaces_and_end_punctuation() {
+        assert!(same_text(
+            "PostgreSQL 17 on  the droplet.",
+            "postgresql 17 on the droplet"
+        ));
+        assert!(!same_text(
+            "PostgreSQL 17 on the droplet.",
+            "PostgreSQL 16 on the droplet."
+        ));
+    }
 
     #[test]
     fn avgdl_has_a_floor() {

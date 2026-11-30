@@ -80,7 +80,9 @@ CREATE TABLE IF NOT EXISTS extraction_outcomes (
     noop INTEGER DEFAULT 0,
     conflict INTEGER DEFAULT 0,
     fallback INTEGER DEFAULT 0,
-    links_created INTEGER DEFAULT 0
+    links_created INTEGER DEFAULT 0,
+    gated INTEGER DEFAULT 0,
+    error TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_extraction_outcomes_ts ON extraction_outcomes(ts);
 CREATE TABLE IF NOT EXISTS graph_search_events (
@@ -112,6 +114,10 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("retrieval_log", "result_count", "INTEGER DEFAULT 0"),
     ("extraction_outcomes", "fallback", "INTEGER DEFAULT 0"),
     ("extraction_outcomes", "links_created", "INTEGER DEFAULT 0"),
+    // Rust only: novelty gate drops, apart from the LLM NOOPs (2026-11-30).
+    ("extraction_outcomes", "gated", "INTEGER DEFAULT 0"),
+    // Rust only: the error of a failed job (finding 4, 2026-11-30).
+    ("extraction_outcomes", "error", "TEXT DEFAULT ''"),
     (
         "temporal_search_events",
         "auto_detected",
@@ -187,6 +193,9 @@ pub enum Row {
         conflict: i64,
         fallback: i64,
         links_created: i64,
+        gated: i64,
+        /// Empty for a completed job.
+        error: String,
     },
     Graph {
         query: String,
@@ -266,10 +275,12 @@ impl Row {
                 conflict,
                 fallback,
                 links_created,
+                gated,
+                error,
             } => c.execute(
-                "INSERT INTO extraction_outcomes (source, extracted, stored, updated, deleted, noop, conflict, fallback, links_created) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                params![source, extracted, stored, updated, deleted, noop, conflict, fallback, links_created],
+                "INSERT INTO extraction_outcomes (source, extracted, stored, updated, deleted, noop, conflict, fallback, links_created, gated, error) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![source, extracted, stored, updated, deleted, noop, conflict, fallback, links_created, gated, cut(error, 500)],
             ),
             Row::Graph {
                 query,
@@ -596,7 +607,8 @@ impl Usage {
             &format!(
                 "SELECT COUNT(*), COALESCE(SUM(extracted), 0), COALESCE(SUM(stored), 0), \
                  COALESCE(SUM(updated), 0), COALESCE(SUM(deleted), 0), COALESCE(SUM(noop), 0), \
-                 COALESCE(SUM(conflict), 0), COALESCE(SUM(fallback), 0), COALESCE(SUM(links_created), 0) \
+                 COALESCE(SUM(conflict), 0), COALESCE(SUM(fallback), 0), COALESCE(SUM(links_created), 0), \
+                 COALESCE(SUM(gated), 0), COALESCE(SUM(error != ''), 0) \
                  FROM extraction_outcomes WHERE 1=1 {pf}"
             ),
         )?;
@@ -609,10 +621,12 @@ impl Usage {
             "conflict",
             "fallback",
             "links_created",
+            "gated",
+            "failed",
         ];
         let mut st = c.prepare(&format!(
             "SELECT source, SUM(extracted), SUM(stored), SUM(updated), SUM(deleted), SUM(noop), \
-             SUM(conflict), SUM(fallback), SUM(links_created), COUNT(*) \
+             SUM(conflict), SUM(fallback), SUM(links_created), SUM(gated), SUM(error != ''), COUNT(*) \
              FROM extraction_outcomes WHERE 1=1 {pf} GROUP BY source"
         ))?;
         let mut by_source = Map::new();
@@ -623,7 +637,10 @@ impl Usage {
                 src = "(unknown)".into();
             }
             let mut m = Map::new();
-            m.insert("extraction_count".into(), sql_to_json(r.get_ref(9)?));
+            m.insert(
+                "extraction_count".into(),
+                sql_to_json(r.get_ref(names.len() + 1)?),
+            );
             for (i, n) in names.iter().enumerate() {
                 m.insert((*n).into(), sql_to_json(r.get_ref(i + 1)?));
             }
