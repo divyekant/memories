@@ -44,10 +44,13 @@ pids+=($!)
 # The same settings as parity/run_python_server.sh, so that the two servers agree.
 # DUPLICATE_SAME_SOURCE=false keeps the v5 duplicate rules (decision 2026-11-30-duplicate-same-source).
 # KEYWORD_TRIM_PUNCTUATION=false keeps the v5 keyword tokens (decision 2026-12-01-keyword-token-punctuation).
+# EXTRACT_TARGET_GUARD=false and CONSOLIDATION_ARCHIVE=false keep the v5 extraction targets and
+# consolidation (decision 2026-12-01-maintenance-archive-trail).
 API_KEY="$key" DATA_DIR="$work/rust-data" QDRANT_COLLECTION="$collection" UI_DIR="$PWD/webui" \
   WORKSPACE_DIR="$PWD/parity/workspace" USAGE_TRACKING=true AUDIT_LOG=true \
   EXTRACT_PROVIDER=ollama OLLAMA_URL=http://127.0.0.1:9 MAINTENANCE_ENABLED=false CLOUD_SYNC_ENABLED=false \
   DUPLICATE_SAME_SOURCE=false KEYWORD_TRIM_PUNCTUATION=false \
+  EXTRACT_TARGET_GUARD=false CONSOLIDATION_ARCHIVE=false \
   "$rust_bin" serve --port "$rust_port" >> "$work/rust.log" 2>&1 &
 pids+=($!)
 for i in 0 1; do
