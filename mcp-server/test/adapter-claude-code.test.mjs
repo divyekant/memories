@@ -30,8 +30,8 @@ test('install wires hooks, settings, skills, CLAUDE.md, env', async () => {
   const claudeMd = await readFile(join(ctx.home, '.claude/CLAUDE.md'), 'utf8');
   assert.ok(claudeMd.includes('# BEGIN Memories Claude rules'));
   const env = await readFile(join(ctx.home, '.config/memories/env'), 'utf8');
-  assert.ok(env.includes('MEMORIES_URL="http://localhost:8900"'));
-  assert.ok(env.includes('MEMORIES_API_KEY="test-key"'));
+  assert.ok(env.includes("MEMORIES_URL='http://localhost:8900'"));
+  assert.ok(env.includes("MEMORIES_API_KEY='test-key'"));
 });
 
 test('install with ctx.mcpNames pre-approves read-only tools for every named server, deduped', async () => {

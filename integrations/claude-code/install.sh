@@ -242,6 +242,12 @@ remove_marked_block() {
   echo -e "  ${GREEN}[OK]${NC} Removed $marker block from $file"
 }
 
+# Files that can hold the API key: owner-only, also a file that exists.
+owner_only() {
+  [ -f "$1" ] && chmod 600 "$1"
+  return 0
+}
+
 toml_escape() {
   local value="$1"
   value="${value//\\/\\\\}"
@@ -533,6 +539,7 @@ install_hooks_target() {
   ' "$settings_file")
 
   echo "$merged" > "$settings_file"
+  owner_only "$settings_file"
   echo -e "  ${GREEN}[OK]${NC} Merged read-only memory tool permissions into $settings_file"
 }
 
@@ -568,6 +575,7 @@ install_mcp_json_target() {
   ' "$settings_file")
 
   echo "$merged" > "$settings_file"
+  owner_only "$settings_file"
   echo -e "  ${GREEN}[OK]${NC} Added $label MCP config in $settings_file"
 }
 
@@ -726,6 +734,7 @@ EOF
     echo -e "  ${GREEN}[OK]${NC} Added Codex MCP config in $codex_config"
   fi
   ensure_toml_string_key "$codex_config" "mcp_servers.memories.env" "MEMORIES_CLIENT" "codex"
+  owner_only "$codex_config"
 
   # Developer instructions
   if grep -Eq '^[[:space:]]*developer_instructions[[:space:]]*=' "$codex_config"; then
@@ -868,10 +877,16 @@ mkdir -p "$MEMORIES_ENV_DIR"
 write_env_var() {
   local var_name="$1"
   local var_value="$2"
+  touch "$MEMORIES_ENV_FILE"
+  owner_only "$MEMORIES_ENV_FILE"
   if grep -q "^$var_name=" "$MEMORIES_ENV_FILE" 2>/dev/null; then
     echo -e "  ${YELLOW}[SKIP]${NC} $var_name already in $MEMORIES_ENV_FILE"
+  elif [[ "$var_value" == *"'"* || "$var_value" == *$'\n'* ]]; then
+    # Single quotes keep $, " and \ literal for bash and docker compose. Neither escapes a quote in them.
+    echo -e "  ${RED}[FAIL]${NC} $var_name has a single quote or a line break. Add it to $MEMORIES_ENV_FILE by hand."
+    exit 1
   else
-    echo "$var_name=\"$var_value\"" >> "$MEMORIES_ENV_FILE"
+    printf "%s='%s'\n" "$var_name" "$var_value" >> "$MEMORIES_ENV_FILE"
     echo -e "  ${GREEN}[ADD]${NC} $var_name → $MEMORIES_ENV_FILE"
   fi
 }
