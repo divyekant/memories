@@ -43,6 +43,10 @@ pub struct PipelineConfig {
     /// CONFLICT whose target has another source adds the fact as new. Python
     /// gives an error action, and the fact is lost.
     pub foreign_add: bool,
+    /// `EXTRACT_REFUSED_TARGET_ADD` (Rust only, default on): an UPDATE whose
+    /// target is pinned, archived, missing or not a number adds the fact as
+    /// new. Python skips it or gives an error action (finding 13).
+    pub refused_add: bool,
 }
 
 impl Default for PipelineConfig {
@@ -94,6 +98,7 @@ impl PipelineConfig {
                 .is_none_or(|v| !matches!(v.trim().to_lowercase().as_str(), "0" | "false" | "no")),
             fallback: fallback_config(&var),
             foreign_add: config::parse_bool(var("EXTRACT_FOREIGN_TARGET_ADD").as_deref(), true),
+            refused_add: config::parse_bool(var("EXTRACT_REFUSED_TARGET_ADD").as_deref(), true),
         }
     }
 }
@@ -278,6 +283,8 @@ pub struct Exec<'a> {
     pub threshold: f64,
     /// [`PipelineConfig::foreign_add`].
     pub foreign_add: bool,
+    /// [`PipelineConfig::refused_add`].
+    pub refused_add: bool,
 }
 
 impl Exec<'_> {
@@ -387,19 +394,35 @@ impl Exec<'_> {
         Ok(Some(src))
     }
 
-    /// With [`Self::foreign_add`]: an UPDATE or CONFLICT whose `old_id` has
-    /// another source, which [`Self::existing`] refuses.
-    async fn foreign(&self, act: &str, old_id: &Value) -> bool {
-        if !self.foreign_add || !matches!(act, "UPDATE" | "CONFLICT") {
-            return false;
+    /// The target of an UPDATE or CONFLICT. [`Target::Foreign`] needs
+    /// [`Self::foreign_add`]; [`Target::Refused`] needs [`Self::refused_add`]
+    /// and is an UPDATE target that the update cannot change (finding 13).
+    async fn target(&self, act: &str, old_id: &Value) -> Target {
+        if !matches!(act, "UPDATE" | "CONFLICT") || old_id.is_null() {
+            return Target::Own;
         }
+        let update = act == "UPDATE" && self.refused_add;
         let Some(id) = record_id(old_id) else {
-            return false;
+            return if update { Target::Refused } else { Target::Own };
         };
-        self.writer
-            .get(id)
-            .await
-            .is_ok_and(|rec| source_of(&rec) != self.source)
+        match self.writer.get(id).await {
+            Ok(rec) if source_of(&rec) != self.source => {
+                if self.foreign_add {
+                    Target::Foreign
+                } else {
+                    Target::Own
+                }
+            }
+            Ok(rec)
+                if update
+                    && (rec.field("pinned") == Some(json!(true))
+                        || rec.field("archived") == Some(json!(true))) =>
+            {
+                Target::Refused
+            }
+            Err(WriteError::NotFound(_)) if update => Target::Refused,
+            _ => Target::Own,
+        }
     }
 
     fn source_denied(&self, what: &str) -> Option<WriteError> {
@@ -419,8 +442,12 @@ impl Exec<'_> {
     ) -> Result<(), WriteError> {
         let mut old_id = get(action, "old_id");
         // Keep the fact text: `new_text` can hold the words of the other source.
-        let foreign = self.foreign(act, old_id).await;
-        let mut act = if foreign { "FALLBACK_ADD" } else { act };
+        let target = self.target(act, old_id).await;
+        let mut act = if target == Target::Own {
+            act
+        } else {
+            "FALLBACK_ADD"
+        };
         let near;
         let mut gate_similarity = None;
         if self.gate && matches!(act, "ADD" | "FALLBACK_ADD") {
@@ -462,13 +489,15 @@ impl Exec<'_> {
                     "add"
                 };
                 let mut a = json!({"action": name, "text": fact_text, "id": id});
-                if foreign {
-                    a["foreign_old_id"] = old_id.clone();
+                match target {
+                    Target::Foreign => a["foreign_old_id"] = old_id.clone(),
+                    Target::Refused => a["refused_old_id"] = old_id.clone(),
+                    Target::Own => {}
                 }
                 out.actions.push(a);
                 out.stored += 1;
                 // `fallback_count` stays the count of AUDN failures.
-                if act == "FALLBACK_ADD" && !foreign {
+                if act == "FALLBACK_ADD" && target == Target::Own {
                     out.fallback += 1;
                 }
             }
@@ -479,35 +508,43 @@ impl Exec<'_> {
                     );
                     return Ok(());
                 }
-                let new_text = match action.get("new_text") {
-                    Some(t) if gate_similarity.is_none() => as_text(t),
-                    _ => fact_text.to_owned(),
+                let new_text = if gate_similarity.is_none() {
+                    update_text(action, fact_text)
+                } else {
+                    fact_text.to_owned()
                 };
                 if let Some(e) = self.source_denied("update") {
                     return Err(e);
                 }
-                if let Some(id) = record_id(old_id) {
-                    validate_project_write(&new_text, self.source, self.trusted)?;
-                    let mut patch = Map::new();
-                    patch.insert("is_latest".into(), json!(false));
-                    let archive = Patch {
-                        archived: Some(true),
-                        metadata_patch: Some(patch),
-                        ..Patch::default()
-                    };
-                    self.writer
-                        .update_memory(id, archive, self.trusted, false)
-                        .await?;
-                }
                 let mut meta = self.meta(fact);
-                meta.insert("supersedes".into(), old_id.clone());
                 meta.insert("is_latest".into(), json!(true));
-                let new_id = self.add(&new_text, meta, false).await?;
-                if let (Some(n), Some(o)) = (new_id.filter(|n| *n != 0), record_id(old_id))
-                    && let Err(e) = self.writer.add_link(n as i64, o, "supersedes").await
-                {
-                    tracing::debug!("supersedes link {n} -> {o} skipped: {e}");
-                }
+                let new_id = match record_id(old_id) {
+                    // Add first, then archive, with a journal entry (finding 13).
+                    Some(id) => {
+                        let r = self
+                            .writer
+                            .supersede(id, new_text.clone(), self.source, Some(meta), self.trusted)
+                            .await?;
+                        let mut patch = Map::new();
+                        patch.insert("is_latest".into(), json!(false));
+                        let old = Patch {
+                            metadata_patch: Some(patch),
+                            ..Patch::default()
+                        };
+                        if let Err(e) = self
+                            .writer
+                            .update_memory(id, old, self.trusted, false)
+                            .await
+                        {
+                            tracing::warn!("is_latest of superseded memory {id} not cleared: {e}");
+                        }
+                        r["new_id"].as_u64()
+                    }
+                    None => {
+                        meta.insert("supersedes".into(), old_id.clone());
+                        self.add(&new_text, meta, false).await?
+                    }
+                };
                 let mut a = json!({
                     "action": "update", "old_id": old_id, "text": new_text, "new_id": new_id,
                 });
@@ -588,12 +625,13 @@ impl Exec<'_> {
                 Some(f) => py_str(f),
                 None => String::new(),
             };
-            // A foreign target writes the fact text, never `new_text`.
-            let candidate = match (act.as_str(), action.get("new_text")) {
-                ("UPDATE", Some(t)) if !self.foreign(&act, get(action, "old_id")).await => {
-                    as_text(t)
-                }
-                _ => fact_text,
+            // A foreign or refused target writes the fact text, never `new_text`.
+            let candidate = if act == "UPDATE"
+                && self.target(&act, get(action, "old_id")).await == Target::Own
+            {
+                update_text(action, &fact_text)
+            } else {
+                fact_text
             };
             validate_project_write(&candidate, self.source, self.trusted)
                 .map_err(|p| ExecError::Policy(p.0))?;
@@ -642,6 +680,23 @@ impl Exec<'_> {
             "gated_count": out.gated,
             "promotion_candidates": [],
         }))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Own,
+    /// Another source, with `EXTRACT_FOREIGN_TARGET_ADD`.
+    Foreign,
+    /// A pinned, archived or missing record, or an ID that is not a number.
+    Refused,
+}
+
+/// `new_text` when it is a non-blank string, else the fact text (finding 13).
+fn update_text(action: &Map<String, Value>, fact_text: &str) -> String {
+    match action.get("new_text") {
+        Some(Value::String(t)) if !t.trim().is_empty() => t.clone(),
+        _ => fact_text.to_owned(),
     }
 }
 
@@ -1000,6 +1055,7 @@ impl Job<'_> {
             gate: self.cfg.novelty_gate,
             threshold: self.cfg.novelty_threshold,
             foreign_add: self.cfg.foreign_add,
+            refused_add: self.cfg.refused_add,
         }
     }
 
@@ -1328,7 +1384,9 @@ mod tests {
             (500, 280, 5, 3)
         );
         assert_eq!((c.min_link_score, c.novelty_threshold), (0.005, 0.85));
-        assert!(c.novelty_gate && c.redact && !c.fallback.enabled && c.foreign_add);
+        assert!(
+            c.novelty_gate && c.redact && !c.fallback.enabled && c.foreign_add && c.refused_add
+        );
         let c = PipelineConfig::from_lookup(|n| {
             Some(match n {
                 "EXTRACT_MAX_FACT_CHARS" => "10".into(),
@@ -1340,12 +1398,15 @@ mod tests {
                 "EXTRACT_FALLBACK_ADD" => "on".into(),
                 "EXTRACT_FALLBACK_NOVELTY_THRESHOLD" => "7".into(),
                 "EXTRACT_FOREIGN_TARGET_ADD" => "false".into(),
+                "EXTRACT_REFUSED_TARGET_ADD" => "0".into(),
                 _ => return None,
             })
         });
         assert_eq!((c.max_fact_chars, c.max_links), (40, 0));
         assert_eq!((c.min_link_score, c.novelty_threshold), (0.005, -2.0));
-        assert!(!c.novelty_gate && !c.redact && c.fallback.enabled && !c.foreign_add);
+        assert!(
+            !c.novelty_gate && !c.redact && c.fallback.enabled && !c.foreign_add && !c.refused_add
+        );
         assert_eq!(c.fallback.novelty_threshold, 1.0);
         let c =
             PipelineConfig::from_lookup(|n| (n == "EXTRACT_REDACT_SECRETS").then(|| "off".into()));

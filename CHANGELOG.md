@@ -55,6 +55,7 @@
 
 ### Fixed (extraction)
 
+- An extraction UPDATE supersedes the old memory: it adds the new record first, then archives the old record, with a journal entry. Before this change, a failed add left the old record archived with no replacement. `"new_text": null` or a blank `new_text` now uses the fact text, not the text `None`. An UPDATE on a pinned, archived or missing target, or with an ID that is not a number, adds the fact as a new memory (`EXTRACT_REFUSED_TARGET_ADD`, default `true`). At a stop, the server waits up to 30 s for the running extraction job. Decision: `docs/decisions/2026-12-01-extract-update-supersede.md`.
 - A failed extraction no longer ends as `completed`. A provider failure, a reply cut at the token limit (`max_tokens`, `length`), or a job where every action fails makes the queue retry. After 3 tries the job is `failed` with the error. The usage row has an `error` column. Decision: `docs/decisions/2026-11-30-extract-failure-retry.md`.
 
 ### Fixed (Stop hook)
@@ -70,6 +71,8 @@
 ### Fixed
 
 - The hooks no longer use a generic folder name (`user`, `projects`, `home`, `src`, the login name) as the project name. A cloud session in `/home/user` wrote all memories to `claude-code/user`. The hooks now use `MEMORIES_PROJECT`, the git root, the only repository below the folder, or the repository that the session touches most. Otherwise they write to `{client}/_unscoped` and log a warning. `memory-commit.sh` now uses the same rule as the other hooks. Recall in a folder with 2 or more repositories searches each repository.
+- The keyword (BM25) side of the search removes punctuation at the two ends of each token, in stored texts and in queries. Before this change, the query `61734` did not match the stored text "port 61734.". This differs from v5.19.0. Production needs one keyword pass after the deploy, so that the stored keyword vectors use the new tokens. Decision: `docs/decisions/2026-12-01-keyword-token-punctuation.md`.
+- `POST /memory/deduplicate` leaves archived records out of its scan. Before this change, the archived old record of a supersede and its active replacement made a pair, and the dedup removed the active record. Under the write lock, the dedup checks the text and `updated_at` of each record against the scan, and keeps a record that changed. Decision: `docs/decisions/2026-12-01-dedup-skips-archived.md`.
 - A removed worktree below `<repo>/.claude/worktrees/` gives the project name `<repo>`, not the worktree name.
 - `POST /memory/delete-by-prefix` and `DELETE /memories?source=` stop at a `/` boundary. Before this change, a delete of `claude-code/memories` also deleted `claude-code/memories-site`. The MCP tool `memory_delete_by_source` refuses a prefix with no `/`, shows the dry-run count first, and deletes only with `confirm: true`. Decision: `docs/decisions/2026-11-30-prefix-delete-boundary.md`.
 - The server does not start when the Qdrant collection is empty and `state.db` counts records. The migration stops when `state.db` has no migration hash and `memories_v2` holds points. `GET /health/ready` compares the Qdrant count with the catalog count and answers 503 on a mismatch that stays for 3 reads. The container health check reads `/health`, so this route does not make the container unhealthy. Decision: `docs/decisions/2026-11-30-empty-store-checks.md`.

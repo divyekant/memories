@@ -237,7 +237,12 @@ pub fn spawn_workers(state: &Arc<AppState>) -> Vec<tokio::task::JoinHandle<()>> 
 async fn worker(state: Arc<AppState>, pipeline: Arc<dyn Pipeline>, id: u64) {
     let ex = &state.extract;
     let mut last_trim = Instant::now();
+    let mut stop = state.shutdown.subscribe();
     loop {
+        // At shutdown, take no new job (finding 13).
+        if *stop.borrow() {
+            return;
+        }
         let claimed = blocking(&ex.queue, |q| q.claim(&utc_now_iso())).await;
         let job = match claimed {
             Ok(Some(job)) => job,
@@ -248,6 +253,7 @@ async fn worker(state: Arc<AppState>, pipeline: Arc<dyn Pipeline>, id: u64) {
                 }
                 tokio::select! {
                     _ = ex.wake.notified() => {}
+                    _ = stop.changed() => {}
                     _ = tokio::time::sleep(IDLE_POLL) => {}
                 }
                 continue;
@@ -1077,8 +1083,9 @@ pub async fn commit(
         document_at: None,
         gate: false,
         threshold: 0.0,
-        // The caller approved each action: keep the Python error.
+        // The caller approved each action: keep the Python error or skip.
         foreign_add: false,
+        refused_add: false,
     };
     match exec.run(&approved, &facts).await {
         Ok(r) => Ok(Json(r)),

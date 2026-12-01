@@ -527,8 +527,14 @@ impl Writer {
 
     /// `find_duplicates` from the stored dense vectors.
     pub(super) async fn find_duplicates(&self, threshold: f64) -> Result<Vec<Value>> {
+        Ok(self.scan_duplicates(threshold, false).await?.0)
+    }
+
+    /// The pairs of `find_duplicates`, and the text and `updated_at` of each
+    /// scanned record. `active` leaves out the archived records.
+    async fn scan_duplicates(&self, threshold: f64, active: bool) -> Result<(Vec<Value>, Scanned)> {
         if self.e().count() < 2 {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         let mut records = Vec::new();
         let mut offset = None;
@@ -540,6 +546,10 @@ impl Writer {
                 None => break,
             }
         }
+        if active {
+            records.retain(|r| !Entry::of(r).archived);
+        }
+        let scanned: Scanned = records.iter().map(|r| (r.id, version(r))).collect();
         let ids: Vec<u64> = records.iter().map(|r| r.id).collect();
         let mut dense = HashMap::with_capacity(ids.len());
         for page in ids.chunks(PAGE) {
@@ -572,12 +582,14 @@ impl Writer {
             .collect();
         // Python sorts the rounded values, high first, with a stable sort.
         out.sort_by(|a, b| b.0.total_cmp(&a.0));
-        Ok(out.into_iter().map(|(_, v)| v).collect())
+        Ok((out.into_iter().map(|(_, v)| v).collect(), scanned))
     }
 
     /// `deduplicate`: remove the later record of each same-source pair.
+    /// Archived records are not in the scan (finding 16): the old record of a
+    /// supersede must not remove its active replacement.
     pub async fn deduplicate(&self, threshold: f64, dry_run: bool) -> Result<Value> {
-        let pairs = self.find_duplicates(threshold).await?;
+        let (pairs, scanned) = self.scan_duplicates(threshold, true).await?;
         if pairs.is_empty() {
             return Ok(json!({"duplicate_pairs": 0, "removed": 0, "dry_run": dry_run}));
         }
@@ -602,18 +614,32 @@ impl Writer {
             );
         }
         let _g = self.lock.lock().await;
-        // The scan ran with no lock: check the pairs again.
-        let pairs: Vec<(i64, i64)> = {
-            let c = self.e().catalog();
-            pairs
-                .iter()
-                .map(pair_ids)
-                .filter(|&(a, b)| match (c.get(a), c.get(b)) {
-                    (Some(x), Some(y)) => x.source == y.source,
-                    _ => false,
-                })
-                .collect()
+        // The scan ran with no lock: check each pair again against the store.
+        // A record that changed or was archived after the scan stays.
+        let ids: BTreeSet<u64> = pairs
+            .iter()
+            .map(pair_ids)
+            .flat_map(|(a, b)| [a as u64, b as u64])
+            .collect();
+        let ids: Vec<u64> = ids.into_iter().collect();
+        let now: HashMap<u64, Record> = self
+            .records(&ids)
+            .await?
+            .into_iter()
+            .map(|r| (r.id, r))
+            .collect();
+        let same = |id: i64| {
+            now.get(&(id as u64))
+                .filter(|r| !Entry::of(r).archived && scanned.get(&r.id) == Some(&version(r)))
         };
+        let pairs: Vec<(i64, i64)> = pairs
+            .iter()
+            .map(pair_ids)
+            .filter(|&(a, b)| match (same(a), same(b)) {
+                (Some(x), Some(y)) => source_of(x) == source_of(y),
+                _ => false,
+            })
+            .collect();
         let remove: BTreeSet<u64> = pairs.iter().map(|&(a, b)| a.max(b) as u64).collect();
         if remove.is_empty() {
             return Ok(json!({"duplicate_pairs": 0, "removed": 0,
@@ -627,6 +653,13 @@ impl Writer {
         Ok(json!({"duplicate_pairs": pairs.len(), "removed": ids.len(),
                   "remaining": self.e().count(), "dry_run": false}))
     }
+}
+
+/// The text and `updated_at` of each record of a duplicate scan.
+type Scanned = HashMap<u64, (Option<String>, Option<String>)>;
+
+fn version(r: &Record) -> (Option<String>, Option<String>) {
+    (text_of(r), r.updated_at.clone())
 }
 
 /// A trailing "/" of `prefix` does not change the match.

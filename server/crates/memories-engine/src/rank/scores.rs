@@ -22,11 +22,30 @@ pub fn py_split(text: &str) -> Vec<&str> {
     text.split(is_py_space).filter(|t| !t.is_empty()).collect()
 }
 
-/// Python `text.lower().split()`: the BM25 tokens of a stored text.
+/// ASCII punctuation and the common Unicode quotes, dashes and stops.
+fn is_punct(c: char) -> bool {
+    c.is_ascii_punctuation()
+        || matches!(c,
+            '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}' | '\u{3001}'..='\u{3003}'
+            | '\u{3008}'..='\u{3011}' | '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff20}'
+            | '\u{a1}' | '\u{ab}' | '\u{bb}' | '\u{bf}')
+}
+
+/// A token without punctuation at its ends (finding 15, a v6 change). A
+/// token of only punctuation stays, so the token count is the v5 count.
+fn trim_token(t: &str) -> &str {
+    match t.trim_matches(is_punct) {
+        "" => t,
+        s => s,
+    }
+}
+
+/// The BM25 tokens of a stored text or a query: Python `text.lower().split()`,
+/// then [`trim_token`] on each token.
 pub fn doc_tokens(text: &str) -> Vec<String> {
     py_split(&text.to_lowercase())
         .into_iter()
-        .map(str::to_owned)
+        .map(|t| trim_token(t).to_owned())
         .collect()
 }
 

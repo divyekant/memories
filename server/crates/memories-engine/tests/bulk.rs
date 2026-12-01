@@ -469,3 +469,33 @@ async fn safety_snapshots_keep_the_newest_three() {
     }
     s.cleanup().await;
 }
+
+/// Finding 16 (2026-11-30): the archived old record of a supersede is not a
+/// duplicate of its active replacement, so the dedup keeps the replacement.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs QDRANT_TEST_URL and ORT_DYLIB_PATH"]
+async fn deduplicate_skips_archived_records() {
+    let s = setup("dedup_arch").await;
+    let w = &s.writer;
+    let r = s
+        .add(&[("The gateway timeout is 30 seconds.", "team/a")])
+        .await;
+    let new = w
+        .supersede(
+            r[0],
+            "The gateway timeout is 45 seconds.".into(),
+            "team/a",
+            None,
+            None,
+        )
+        .await
+        .unwrap()["new_id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        w.deduplicate(0.8, false).await.unwrap(),
+        json!({"duplicate_pairs": 0, "removed": 0, "dry_run": false})
+    );
+    assert!(s.exists(new) && s.exists(r[0]));
+    s.cleanup().await;
+}
