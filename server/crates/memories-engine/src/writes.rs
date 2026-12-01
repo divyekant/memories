@@ -790,10 +790,17 @@ impl Writer {
                 Ok(json!({"id": ids[0], "action": "created"}))
             }
             Some(id) => {
+                // An upsert brings an archived record back. A superseded record
+                // stays archived: its newer version is the live one.
+                let revive = self.record(id as i64).await?.is_some_and(|r| {
+                    r.field("archived").is_some_and(|v| truthy(&v))
+                        && r.field("superseded_by").is_none_or(|v| v.is_null())
+                });
                 let patch = Patch {
                     text: Some(entry.text),
                     source: Some(entry.source),
                     metadata_patch: Some(metadata),
+                    archived: revive.then_some(false),
                     ..Patch::default()
                 };
                 let r = self

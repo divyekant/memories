@@ -197,9 +197,9 @@ async fn export_and_import_follow_the_python_routes() {
     assert_eq!(scoped[0]["source_filter"], "learning/");
     let none = t.export("?since=2999", ADMIN).await;
     assert_eq!((none[0]["count"].clone(), none.len()), (json!(0), 1));
-    // Python counts before the key check.
+    // The header counts after the key check (Python counted before it).
     let ro = t.export("", &t.ro).await;
-    assert_eq!((ro[0]["count"].clone(), ro.len()), (json!(3), 3));
+    assert_eq!((ro[0]["count"].clone(), ro.len()), (json!(2), 3));
 
     let (s, r) = t
         .json(

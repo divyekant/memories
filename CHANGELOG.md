@@ -10,6 +10,10 @@
 - A trailing-slash redirect sends a relative `Location`, not `http://host/...`.
 - Decision: `docs/decisions/2026-12-01-key-scope.md`. The v5 server has the same faults; `parity/intended.json` has the changed replies.
 
+### Security (server fields, finding 33)
+
+- A key that is not admin cannot set server fields (`archived`, `pinned`, `superseded_by`, `entity_key`, `conflicts_with`, `links`, the authorship fields and others) in the metadata of an add, upsert or supersede: HTTP 422. Import and restore keep these fields. `new_text` of `POST /memory/supersede` has 1 to 50,000 characters. An upsert on an archived record unarchives it, unless a newer record superseded it. Decision: `docs/decisions/2026-12-01-server-fields.md`.
+
 ### Fixed (hooks and MCP server, finding 24)
 
 - Each hook curl call has `--connect-timeout 2`. Before this change, a host that dropped packets made each Stop, PreCompact, SubagentStop and SessionEnd hook wait 30 s, and each prompt wait about 6 s.

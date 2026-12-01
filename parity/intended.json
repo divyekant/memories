@@ -876,5 +876,68 @@
       }
     },
     "reason": "A 403 showed that the ID exists. Rust gives the 404 of a missing ID (finding 38)."
+  },
+  {
+    "case": "fields-upsert-get",
+    "route": "GET /memory/{memory_id}",
+    "python": {
+      "status": 200
+    },
+    "rust": {
+      "status": 200,
+      "body": {
+        "archived": false,
+        "confidence": 1.0,
+        "created_at": "<volatile:str>",
+        "entity_key": "ttl",
+        "id": 250,
+        "source": "codex/parity-fields",
+        "text": "Parity: the fields cache TTL is 9 min.",
+        "timestamp": "<volatile:str>",
+        "updated_at": "<volatile:str>"
+      }
+    },
+    "reason": "An upsert on an archived record left it archived in Python. Rust unarchives it, unless a newer record superseded it (finding 33)."
+  },
+  {
+    "case": "fields-supersede-empty",
+    "route": "POST /memory/supersede",
+    "python": {
+      "status": 200
+    },
+    "rust": {
+      "status": 422,
+      "body": {
+        "detail": [
+          {
+            "ctx": {
+              "min_length": 1
+            },
+            "input": "",
+            "loc": [
+              "body",
+              "new_text"
+            ],
+            "msg": "String should have at least 1 character",
+            "type": "string_too_short"
+          }
+        ]
+      }
+    },
+    "reason": "Python accepted an empty new_text and superseded the record with it. Rust requires 1 to 50,000 characters, as the other add routes do (finding 33)."
+  },
+  {
+    "case": "fields-add-rw",
+    "route": "POST /memory/add",
+    "python": {
+      "status": 200
+    },
+    "rust": {
+      "status": 422,
+      "body": {
+        "detail": "metadata field is set by the server: archived"
+      }
+    },
+    "reason": "Python let a read-write key set a server field (archived) in metadata. Rust refuses the server fields for a key that is not admin (finding 33)."
   }
 ]

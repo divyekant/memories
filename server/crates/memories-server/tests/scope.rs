@@ -315,3 +315,114 @@ async fn small_leaks_are_closed() {
     assert_eq!(r["total"], 2);
     t.cleanup().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Qdrant server and the embedder: set QDRANT_TEST_URL and ORT_DYLIB_PATH"]
+async fn a_public_add_cannot_set_server_fields() {
+    let t = setup("fields").await;
+    let refused = "metadata field is set by the server: ";
+    let src = "claude-code/memories";
+    for field in [
+        "archived",
+        "pinned",
+        "superseded_by",
+        "entity_key",
+        "author",
+    ] {
+        let meta = json!({field: true, "category": "x"});
+        for (path, body) in [
+            (
+                "/memory/add",
+                json!({"text": "A fact.", "source": src, "metadata": meta}),
+            ),
+            (
+                "/memory/add-batch",
+                json!({"memories": [{"text": "A fact.", "source": src, "metadata": meta}]}),
+            ),
+            (
+                "/memory/upsert",
+                json!({"text": "A fact.", "source": src, "key": "k", "metadata": meta}),
+            ),
+            (
+                "/memory/upsert-batch",
+                json!({"memories": [{"text": "A fact.", "source": src, "key": "k", "metadata": meta}]}),
+            ),
+        ] {
+            let (s, r) = t.json("POST", path, &t.rw, body).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{path} {field}");
+            assert_eq!(r["detail"], format!("{refused}{field}"), "{path}");
+        }
+    }
+    assert_eq!(t.state.writer.get().unwrap().engine.count(), 0);
+    // An admin key can set them, as with PATCH and /import.
+    let (s, _) = t
+        .json(
+            "POST",
+            "/memory/add",
+            ADMIN,
+            json!({"text": "An admin fact.", "source": src, "metadata": {"pinned": true}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    // Caller fields that are not server fields stay.
+    let (s, r) = t
+        .json(
+            "POST",
+            "/memory/add",
+            &t.rw,
+            json!({"text": "A fact.", "source": src,
+                   "metadata": {"category": "x", "document_at": "2026-01-01", "origin_client": "codex"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let id = r["id"].as_i64().unwrap();
+    let (s, r) = t
+        .json(
+            "POST",
+            &format!("/memory/{id}/supersede"),
+            &t.rw,
+            json!({"text": "B fact.", "metadata": {"pinned": true}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+
+    // POST /memory/supersede: new_text has 1 to 50,000 characters.
+    for text in [String::new(), "x".repeat(50_001)] {
+        let (s, _) = t
+            .json(
+                "POST",
+                "/memory/supersede",
+                ADMIN,
+                json!({"old_id": id, "new_text": text}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    t.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Qdrant server and the embedder: set QDRANT_TEST_URL and ORT_DYLIB_PATH"]
+async fn an_upsert_unarchives_its_record() {
+    let t = setup("upsert").await;
+    let body = json!({"text": "The cache TTL is 5 minutes.", "source": "wip/x/a", "key": "ttl"});
+    let (_, r) = t.json("POST", "/memory/upsert", ADMIN, body).await;
+    let id = r["id"].as_i64().unwrap();
+    t.json(
+        "PATCH",
+        &format!("/memory/{id}"),
+        ADMIN,
+        json!({"archived": true}),
+    )
+    .await;
+    let body = json!({"text": "The cache TTL is 9 minutes.", "source": "wip/x/a", "key": "ttl"});
+    let (s, r) = t.json("POST", "/memory/upsert", ADMIN, body).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(r, json!({"id": id, "action": "updated", "success": true}));
+    let (_, m) = t
+        .json("GET", &format!("/memory/{id}"), ADMIN, Value::Null)
+        .await;
+    assert_eq!(m["archived"], false, "{m}");
+    assert_eq!(m["text"], "The cache TTL is 9 minutes.");
+    t.cleanup().await;
+}
