@@ -366,12 +366,13 @@ def test_intended_difference_replaces_the_python_reply():
     assert kit.diff_captures(left, left) == [], "no intended differences unless the caller passes them"
 
 
-def test_intended_differences_name_bulk_cases_only():
-    from parity import bulk_scenario
-    bulk = {c["name"] for c in bulk_scenario.build()}
-    main = {c["name"] for c in scenario.build()}
+def test_intended_differences_name_known_cases():
+    # Bulk and search scenarios, and golden cases that a Rust replay diffs with
+    # --intended (parity_reads.sh, parity_search.sh; key scope, finding 9).
+    from parity import bulk_scenario, search_scenario
+    known = {c["name"] for m in (bulk_scenario, search_scenario, scenario) for c in m.build()}
     for name, d in kit.load_intended().items():
-        assert name in bulk and name not in main, name
+        assert name in known, name
         assert d["reason"] and d["route"]
 
 
