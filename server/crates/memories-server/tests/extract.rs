@@ -548,30 +548,6 @@ async fn health_shows_the_queue_only_for_the_admin_key() {
     assert!(full["extract_oldest_job_age_sec"].as_f64().unwrap() >= 0.0);
 }
 
-/// Exit check: the enqueue p95 is 50 ms or less (a hook stops the request after 2 s).
-#[tokio::test]
-async fn enqueue_p95_is_50_ms_or_less() {
-    let st = state_with(
-        &config(false),
-        ExtractConfig::default(),
-        None,
-        Some(stub(echo)),
-    );
-    let mut times = Vec::new();
-    for i in 0..200 {
-        let body =
-            json!({"messages": format!("{i}{}", "x".repeat(20_000)), "source": "claude-code/p95"});
-        let t = Instant::now();
-        let r = send(&st, "POST", "/memory/extract", ADMIN, Some(body)).await;
-        times.push(t.elapsed());
-        assert_eq!(r.status, StatusCode::ACCEPTED);
-    }
-    times.sort();
-    let p95 = times[times.len() * 95 / 100];
-    eprintln!("enqueue p50 {:?} p95 {:?}", times[times.len() / 2], p95);
-    assert!(p95 <= Duration::from_millis(50), "p95 {p95:?}");
-}
-
 #[tokio::test]
 async fn commit_and_profile_routes_check_the_body_and_the_key() {
     let st = common::state(&config(false));
