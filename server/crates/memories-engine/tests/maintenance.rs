@@ -254,6 +254,29 @@ async fn compact_prune_and_reembed() {
         .await
         .unwrap();
     assert_eq!(c, vec![ids[2]]);
+    // A prune archives the record and does not delete it.
+    let at = "2026-11-29T04:00:00+00:00";
+    assert!(s.writer.archive_pruned(ids[2], at).await.unwrap());
+    assert_eq!(s.field(ids[2], "archived").await, Some(json!(true)));
+    assert_eq!(s.field(ids[2], "_prune_archived_at").await, Some(json!(at)));
+    assert_eq!(s.writer.engine.count(), 3);
+    assert!(
+        !s.writer.archive_pruned(999_999, at).await.unwrap(),
+        "a record that is gone is skipped"
+    );
+    let pin = Patch {
+        pinned: Some(true),
+        ..Patch::default()
+    };
+    s.writer
+        .update_memory(ids[1], pin, None, false)
+        .await
+        .unwrap();
+    assert!(
+        !s.writer.archive_pruned(ids[1], at).await.unwrap(),
+        "a record that is pinned after the scan is skipped"
+    );
+    assert_eq!(s.field(ids[1], "archived").await, None);
 
     let before = s
         .writer

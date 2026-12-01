@@ -79,6 +79,8 @@
 
 ### Changed
 
+- **A prune archives and does not delete.** `POST /maintenance/prune` and the scheduled prune set `archived: true` and `_prune_archived_at` on each candidate. `PATCH /memory/{id}` with `archived: false` brings a memory back. A decision or a learning is never a candidate. One run archives at most 500 memories. Before this change, each weekly run permanently deleted the candidates.
+- **The scheduled prune and the scheduled consolidation are off by default.** Set `MAINTENANCE_PRUNE=true` or `MAINTENANCE_CONSOLIDATION=true` to start them. With `MAINTENANCE_ENABLED=true` and no other setting, only the conflict queue runs. If your install used the scheduled consolidation or prune, add the new settings to keep them. Decision record: `docs/decisions/2026-11-29-prune-archives.md`.
 - The image sets `ORT_DISABLE_TELEMETRY=1`. This is a second guard next to the explicit telemetry disable in the server code.
 
 ### Fixed (CLI)

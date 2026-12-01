@@ -1,5 +1,6 @@
 //! The maintenance routes and the maintenance scheduler of `app.py` v5.19.0
-//! (task P5-3). One job runs at a time (`AppState::jobs`): a route or a
+//! (task P5-3). The prune differs from Python: it archives and does not
+//! delete. One job runs at a time (`AppState::jobs`): a route or a
 //! scheduled job waits for the job that runs.
 
 #![allow(clippy::result_large_err)]
@@ -18,7 +19,7 @@ use axum::{
 use memories_engine::rank::PyDateTime;
 use memories_engine::rank::pydt::weekday;
 use memories_engine::records::{py_str, truthy};
-use memories_engine::writes::maintenance::Profiles;
+use memories_engine::writes::maintenance::{PRUNE_MAX, Profiles};
 use memories_engine::writes::{WriteError, Writer};
 use memories_extract::provider::Provider;
 use memories_types::config;
@@ -382,7 +383,27 @@ async fn prune_candidates(state: &AppState, w: &Writer) -> Result<Vec<i64>, Stri
         .map_err(|e| e.to_string())
 }
 
-/// `POST /maintenance/prune?dry_run=`.
+/// Archives the candidates, at most `PRUNE_MAX` in one run, and returns the
+/// count. A prune never deletes (`docs/decisions/2026-11-29-prune-archives.md`).
+async fn archive_candidates(
+    state: &AppState,
+    w: &Writer,
+    candidates: &[i64],
+) -> Result<usize, WriteError> {
+    let at = PyDateTime::now_utc().isoformat_utc();
+    let mut archived = 0;
+    for &id in candidates {
+        if archived == PRUNE_MAX || state.stopping.load(Ordering::Relaxed) {
+            break;
+        }
+        if w.archive_pruned(id, &at).await? {
+            archived += 1;
+        }
+    }
+    Ok(archived)
+}
+
+/// `POST /maintenance/prune?dry_run=`. `pruned` is the count of archived records.
 pub async fn prune(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthContext>,
@@ -399,17 +420,12 @@ pub async fn prune(
     })?;
     let mut pruned = 0;
     if !dry_run {
-        for id in &candidates {
-            match w.delete_memory(*id, false).await {
-                Ok(_) => pruned += 1,
-                // Pinned or deleted after the scan: skip it, as the scheduled prune does.
-                Err(WriteError::NotFound(_) | WriteError::Pinned(_)) => {}
-                Err(e) => {
-                    tracing::error!(error = %e, id, "prune delete failed");
-                    return Err(internal_error());
-                }
-            }
-        }
+        pruned = archive_candidates(&state, &w, &candidates)
+            .await
+            .map_err(|e| {
+                tracing::error!(error = %e, "prune archive failed");
+                internal_error()
+            })?;
         let source = format!("maintenance:count={pruned}");
         audit(
             &state,
@@ -698,8 +714,10 @@ fn meta_key(job: &Job) -> String {
 #[derive(Clone, Debug)]
 pub struct SchedulerConfig {
     pub enabled: bool,
+    pub consolidation: bool,
     pub conflict_drain: bool,
     pub conflict_max: usize,
+    pub prune: bool,
 }
 
 impl SchedulerConfig {
@@ -716,10 +734,25 @@ impl SchedulerConfig {
         };
         Ok(Self {
             enabled: config::parse_bool(var("MAINTENANCE_ENABLED").as_deref(), false),
+            consolidation: config::parse_bool(var("MAINTENANCE_CONSOLIDATION").as_deref(), false),
+            prune: config::parse_bool(var("MAINTENANCE_PRUNE").as_deref(), false),
             conflict_drain: max >= 0
                 && config::parse_bool(var("MAINTENANCE_CONFLICT_DRAIN").as_deref(), true),
             conflict_max: max.max(0) as usize,
         })
+    }
+
+    /// The scheduled jobs. Consolidation and prune are opt-in; the conflict
+    /// queue only archives, so it is on by default.
+    pub fn jobs(&self) -> Vec<Job> {
+        [
+            (self.consolidation, CONSOLIDATION),
+            (self.conflict_drain, CONFLICTS),
+            (self.prune, PRUNE),
+        ]
+        .into_iter()
+        .filter_map(|(on, job)| on.then_some(job))
+        .collect()
     }
 }
 
@@ -763,19 +796,10 @@ async fn run_job(
             .map_err(|e| e.to_string()),
         _ => match prune_candidates(state, w).await {
             Err(e) => Err(e),
-            Ok(ids) => {
-                let (mut deleted, mut skipped) = (0, 0);
-                for id in ids {
-                    if state.stopping.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    match w.delete_memory(id, false).await {
-                        Ok(_) => deleted += 1,
-                        Err(_) => skipped += 1,
-                    }
-                }
-                Ok(format!("{deleted} pruned, {skipped} skipped"))
-            }
+            Ok(ids) => archive_candidates(state, w, &ids)
+                .await
+                .map(|n| format!("{n} archived of {} candidates", ids.len()))
+                .map_err(|e| e.to_string()),
         },
     };
     let secs = t0.elapsed().as_secs_f64();
@@ -796,10 +820,7 @@ async fn run_job(
 
 /// Checks the jobs one time each minute. Starts when the engine is ready.
 pub async fn scheduler(state: Arc<AppState>, cfg: SchedulerConfig, provider: Arc<Provider>) {
-    let mut jobs = vec![CONSOLIDATION, PRUNE];
-    if cfg.conflict_drain {
-        jobs.insert(1, CONFLICTS);
-    }
+    let jobs = cfg.jobs();
     tracing::info!("Maintenance scheduler started");
     loop {
         if let Some(w) = state.writer.get().cloned() {
@@ -884,6 +905,24 @@ mod tests {
             decide(&PRUNE, Some(us("2026-11-15T04:00:01+00:00")), now),
             Decision::Wait
         );
+    }
+
+    #[test]
+    fn scheduler_jobs_follow_the_flags() {
+        let cfg = |consolidation, conflict_drain, prune| SchedulerConfig {
+            enabled: true,
+            consolidation,
+            conflict_drain,
+            conflict_max: 200,
+            prune,
+        };
+        // The defaults: only the conflict queue, which deletes nothing.
+        assert_eq!(cfg(false, true, false).jobs(), vec![CONFLICTS]);
+        assert_eq!(
+            cfg(true, true, true).jobs(),
+            vec![CONSOLIDATION, CONFLICTS, PRUNE]
+        );
+        assert!(cfg(false, false, false).jobs().is_empty());
     }
 
     #[test]

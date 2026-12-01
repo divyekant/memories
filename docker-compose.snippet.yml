@@ -84,8 +84,11 @@ services:
       - USAGE_TRACKING=${USAGE_TRACKING:-}
       # Audit log (opt-in)
       - AUDIT_LOG=${AUDIT_LOG:-false}
-      # Scheduled maintenance (consolidation and pruning, needs EXTRACT_PROVIDER)
+      # Scheduled maintenance (needs EXTRACT_PROVIDER). Runs the conflict queue.
+      # The prune (archives, does not delete) and the consolidation are opt-in.
       - MAINTENANCE_ENABLED=${MAINTENANCE_ENABLED:-false}
+      - MAINTENANCE_PRUNE=${MAINTENANCE_PRUNE:-false}
+      - MAINTENANCE_CONSOLIDATION=${MAINTENANCE_CONSOLIDATION:-false}
       # Allocator setting of the production install. The Rust server does not
       # need MALLOC_TRIM_THRESHOLD_ or MALLOC_MMAP_THRESHOLD_.
       - MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-2}
