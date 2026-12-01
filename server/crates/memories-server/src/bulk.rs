@@ -126,8 +126,9 @@ pub async fn delete_by_prefix(
     let (prefix, dry_run, skip_snapshot) = delete_body(map, "source_prefix")?;
     require_write(&auth, &prefix)?;
     let w = writer(&state)?;
+    // Each record must pass the write check, as in delete-by-source.
     let r = w
-        .delete_by_prefix(&prefix, skip_snapshot, dry_run)
+        .delete_by_prefix_where(&prefix, skip_snapshot, dry_run, |s| auth.can_write(s))
         .await
         .map_err(|e| failed(e, false))?;
     Ok(success(r))
@@ -160,7 +161,7 @@ pub async fn delete_memories(
     require_write(&auth, &source)?;
     let w = writer(&state)?;
     let r = w
-        .delete_by_prefix(&source, false, false)
+        .delete_by_prefix_where(&source, false, false, |s| auth.can_write(s))
         .await
         .map_err(|e| failed(e, false))?;
     let count = r["deleted_count"].as_i64().unwrap_or(0);

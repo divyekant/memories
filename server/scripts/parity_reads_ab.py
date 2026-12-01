@@ -9,6 +9,7 @@ Exit code 1 if a reply is different.
 
 import json
 import sys
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
 import httpx
 
@@ -66,6 +67,39 @@ def requests(records, keys):
     return out
 
 
+def _py_int(text):
+    text = unquote(text).strip()
+    try:
+        return int(text)
+    except ValueError:
+        return int(float(text))
+
+
+def intended(py, method, path, key, status, body):
+    """The v6 reply for a Python reply that v6 changes on purpose (findings 38
+    and 43, docs/decisions/2026-12-01-key-scope.md)."""
+    parts = urlsplit(path)
+    segs = parts.path.strip("/").split("/")
+    # An ID that the key cannot read: the 404 of a missing ID.
+    if status == 403 and method == "GET" and segs[0] == "memory" and len(segs) in (2, 3):
+        return 404, {"detail": f"Memory ID {_py_int(segs[1])} not found"}
+    # A list: the key scope and `pinned` filter before the page.
+    if method == "GET" and parts.path == "/memories" and status == 200:
+        q = dict(parse_qsl(parts.query, keep_blank_values=True))
+        pinned = q.pop("pinned", None)
+        offset, limit = int(q.pop("offset", 0)), int(q.pop("limit", 20))
+        q.update(offset=0, limit=5000)
+        full = py.get("/memories?" + urlencode(q), headers={"X-API-Key": key}).json()
+        rows = full["memories"]
+        total = full["total"]
+        if pinned is not None:
+            want = pinned.lower() in ("true", "1", "yes", "on", "t", "y")
+            rows = [m for m in rows if m.get("pinned") is want]
+            total = len(rows)
+        return status, {**body, "memories": rows[offset:offset + limit], "total": total}
+    return status, body
+
+
 def main(meta_path, vars_path, py_url, rs_url):
     with open(meta_path, encoding="utf-8") as f:
         records = json.load(f)
@@ -73,7 +107,7 @@ def main(meta_path, vars_path, py_url, rs_url):
         saved = json.load(f)
     failed = 0
     with httpx.Client(base_url=py_url, timeout=60) as py, httpx.Client(base_url=rs_url, timeout=60) as rs:
-        # A managed admin key has no prefixes: Python lists no record for it.
+        # A managed admin key has no prefixes: Python lists no record for it, v6 lists all.
         made = py.post(
             "/api/keys",
             headers={"X-API-Key": kit.ADMIN_KEY_DEFAULT},
@@ -86,13 +120,20 @@ def main(meta_path, vars_path, py_url, rs_url):
             headers = {"X-API-Key": key} if key else {}
             replies = []
             for c in (py, rs):
-                r = c.request(method, path, headers=headers, json=body)
+                py_headers = headers
+                if c is py and key == keys[3]:
+                    # v6: a managed admin key reads as the admin key (finding 43).
+                    py_headers = {"X-API-Key": keys[0]}
+                r = c.request(method, path, headers=py_headers, json=body)
                 b = r.json() if r.headers.get("content-type", "").startswith("application/json") else r.text
+                status = r.status_code
+                if c is py:
+                    status, b = intended(py, method, path, py_headers.get("X-API-Key"), status, b)
                 if path == "/health" or path == "/stats":
                     # The extract queue fields of /health are a Rust addition (task P4-1).
                     drop = {"version", "extract_queue_depth", "extract_oldest_job_age_sec"}
                     b = {k: v for k, v in b.items() if k not in drop} if isinstance(b, dict) else b
-                replies.append((r.status_code, kit.normalize(b)))
+                replies.append((status, kit.normalize(b)))
             problems = kit.diff_values(replies[0], replies[1])
             if problems:
                 failed += 1

@@ -87,7 +87,7 @@ wait_up "$rs_port"
 status=0
 .venv/bin/python -m parity replay --base-url "http://127.0.0.1:$rs_port" --allow-nonempty \
   --only "$cases" --vars-file "$work/vars.json" --out "$work/replay.ndjson"
-.venv/bin/python -m parity diff --only "$cases" parity/golden/golden.ndjson "$work/replay.ndjson" || status=1
+.venv/bin/python -m parity diff --intended --only "$cases" parity/golden/golden.ndjson "$work/replay.ndjson" || status=1
 
 # 4. More read requests to both servers on the same data.
 PYTHON=.venv/bin/python parity/run_python_server.sh "$work/data" "$py_port" >> "$work/python.log" 2>&1 &

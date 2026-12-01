@@ -17,12 +17,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use memories_engine::{
-    Engine,
-    rank::PyDateTime,
-    records,
-    scope::{source_matches_prefixes, source_matches_scope},
-};
+use memories_engine::{Engine, rank::PyDateTime, records, scope::source_matches_scope};
 use memories_store::{Condition, Filter, QdrantStore, StoreError};
 use memories_types::Record;
 use serde_json::{Map, Value, json};
@@ -105,19 +100,12 @@ impl<'a> Reader<'a> {
 }
 
 /// `source` is one of `sources`. An empty list matches no record.
-fn source_in(sources: Vec<String>) -> Filter {
+fn source_in(sources: Vec<String>) -> Condition {
     if sources.is_empty() {
         // The Python value for "no source": a keyword that no record has.
-        return Filter::must([Condition::matches("source", "__no_match__".to_string())]);
+        return Condition::matches("source", "__no_match__".to_string());
     }
-    Filter::must([Condition::matches("source", sources)])
-}
-
-/// The `source` of a record as Python reads it: `m.get("source", "")`.
-/// Python `auth.filter_results`: the prefixes only, also for an admin role.
-/// A managed admin key has `prefixes=[]` and sees no record in a list.
-fn readable(auth: &AuthContext, source: &str) -> bool {
-    source_matches_prefixes(source, auth.prefixes.as_deref())
+    Condition::matches("source", sources)
 }
 
 fn source_of(r: &Record) -> &str {
@@ -381,12 +369,9 @@ pub async fn get_memory(
     let Some(r) = rd.get(id).await.map_err(caught_500)? else {
         return Err(not_found(&raw));
     };
+    // The 404 of a missing ID: a 403 would show that the ID exists.
     if !auth.can_read(source_of(&r)) {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "Access denied to this memory's source",
-        )
-        .into_response());
+        return Err(not_found(&raw));
     }
     log(&state, Caller::of(&headers).row("get", "", 1));
     Ok(Json(with_confidence(&r, &PyDateTime::now_utc())))
@@ -408,7 +393,7 @@ pub async fn get_batch(
     let mut missing_ids = Vec::new();
     for id in ids {
         match u64::try_from(id).ok().and_then(|i| by_id.get(&i)) {
-            Some(r) if readable(&auth, source_of(r)) => memories.push(with_confidence(r, &now)),
+            Some(r) if auth.can_read(source_of(r)) => memories.push(with_confidence(r, &now)),
             Some(_) => {}
             None => missing_ids.push(id),
         }
@@ -471,7 +456,7 @@ pub async fn count(
     scope.check_access(&auth)?;
     let rd = reader(&state)?;
     let count = if auth.prefixes.is_some() {
-        rd.count_where(|s| scope.matches(s) && readable(&auth, s))
+        rd.count_where(|s| scope.matches(s) && auth.can_read(s))
     } else if scope.prefix().is_some() {
         rd.count_where(|s| scope.matches(s))
     } else {
@@ -493,47 +478,41 @@ pub async fn list(
     check(errors)?;
     scope.check_access(&auth)?;
     let rd = reader(&state)?;
-    // Python pages the records in the scope, then removes the records that the
-    // key cannot read and the records with another `pinned` value from the page.
-    let (filter, total) = match scope.prefix() {
-        Some(_) => {
-            let picked = rd.sources.iter().filter(|(s, _)| scope.matches(s));
-            let names: Vec<String> = picked.clone().map(|(s, _)| s.clone()).collect();
-            (Some(source_in(names)), picked.map(|(_, n)| n).sum())
-        }
-        None => (None, rd.total()),
+    // The key scope and `pinned` go into the Qdrant filter, so each page is
+    // full. Python removed them from the page after the page read.
+    let mut conds = Vec::new();
+    let mut total = if scope.prefix().is_some() || auth.prefixes.is_some() {
+        let picked = rd
+            .sources
+            .iter()
+            .filter(|(s, _)| scope.matches(s) && auth.can_read(s));
+        let names: Vec<String> = picked.clone().map(|(s, _)| s.clone()).collect();
+        conds.push(source_in(names));
+        picked.map(|(_, n)| n).sum()
+    } else {
+        rd.total()
     };
+    if let Some(p) = pinned {
+        conds.push(Condition::matches("pinned", p));
+        total = rd
+            .store()
+            .count(Some(Filter::must(conds.clone())))
+            .await
+            .map_err(uncaught_500)?;
+    }
+    let filter = (!conds.is_empty()).then(|| Filter::must(conds));
     let page = rd
         .page(filter, offset as u64, limit as u64)
         .await
         .map_err(uncaught_500)?;
     let now = PyDateTime::now_utc();
-    let memories: Vec<Value> = page
-        .iter()
-        .filter(|r| readable(&auth, source_of(r)))
-        .filter(|r| pinned.is_none_or(|p| pinned_equals(r, p)))
-        .map(|r| with_confidence(r, &now))
-        .collect();
-    let total = if auth.prefixes.is_some() {
-        rd.count_where(|s| scope.matches(s) && readable(&auth, s))
-    } else {
-        total
-    };
+    let memories: Vec<Value> = page.iter().map(|r| with_confidence(r, &now)).collect();
     Ok(Json(json!({
         "memories": memories,
         "total": total,
         "offset": offset,
         "limit": limit,
     })))
-}
-
-/// Python `m.get("pinned") == pinned`: `1 == True` and `0.0 == False` are true.
-fn pinned_equals(r: &Record, want: bool) -> bool {
-    match r.field("pinned") {
-        Some(Value::Bool(b)) => b == want,
-        Some(Value::Number(n)) => n.as_f64() == Some(if want { 1.0 } else { 0.0 }),
-        _ => false,
-    }
 }
 
 pub async fn list_folders(
@@ -616,10 +595,7 @@ pub async fn links(
         return Err(not_found(&raw));
     };
     if !auth.can_read(source_of(&mem)) {
-        return Err(
-            ApiError::new(StatusCode::FORBIDDEN, "Not authorized to read this memory")
-                .into_response(),
-        );
+        return Err(not_found(&raw));
     }
 
     // Outgoing: the links of the record whose target exists, in stored order.
@@ -772,19 +748,6 @@ mod tests {
     }
 
     #[test]
-    fn a_managed_admin_key_reads_no_record_in_a_list() {
-        let admin = AuthContext {
-            role: "admin".into(),
-            prefixes: Some(vec![]),
-            ..AuthContext::unrestricted()
-        };
-        assert!(!readable(&admin, "claude-code/x"));
-        assert!(admin.can_read("claude-code/x"));
-        assert!(readable(&AuthContext::unrestricted(), "claude-code/x"));
-        assert!(readable(&scoped(&["claude-code/"]), "claude-code/x"));
-    }
-
-    #[test]
     fn the_404_shows_the_python_int() {
         for (raw, text) in [
             ("5", "5"),
@@ -897,19 +860,6 @@ mod tests {
             folders(&sources, &scoped(&["claude-code/"])),
             json!({"folders": [{"name": "claude-code", "count": 5}], "total": 5})
         );
-    }
-
-    #[test]
-    fn pinned_compares_as_python() {
-        let r = |v: Value| Record::from_json(json!({"id": 1, "pinned": v})).unwrap();
-        assert!(pinned_equals(&r(json!(true)), true));
-        assert!(pinned_equals(&r(json!(1)), true));
-        assert!(pinned_equals(&r(json!(0.0)), false));
-        assert!(!pinned_equals(&r(json!("yes")), true));
-        assert!(!pinned_equals(
-            &Record::from_json(json!({"id": 1})).unwrap(),
-            false
-        ));
     }
 
     #[test]

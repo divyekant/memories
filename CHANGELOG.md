@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Security (key scope, findings 9, 38, 39 and 43)
+
+- A scoped key stays in its scope. `POST /memory/is-novel` compares the text only with the sources of the key. A search with a scoped key cuts the top k inside the key scope, so it no longer gives 0 results while a record in scope matches. `POST /memory/delete-by-prefix` and `DELETE /memories?source=` delete only the records that the key can write.
+- `GET /memory/{id}` and `/memory/{id}/links` give 404 for a record that the key cannot read, as for a missing ID. The `/export` header counts only the lines that the key gets. An event with no source goes only to an admin key. `POST /import` refuses a read-only key before the backup.
+- A managed key with the role admin gets search results, list pages and get-batch records. `GET /memories?pinned=` filters in Qdrant, so a page is full; `total` is the count of the matching records.
+- A trailing-slash redirect sends a relative `Location`, not `http://host/...`.
+- Decision: `docs/decisions/2026-12-01-key-scope.md`. The v5 server has the same faults; `parity/intended.json` has the changed replies.
+
 ### Fixed (hooks and MCP server, finding 24)
 
 - Each hook curl call has `--connect-timeout 2`. Before this change, a host that dropped packets made each Stop, PreCompact, SubagentStop and SessionEnd hook wait 30 s, and each prompt wait about 6 s.

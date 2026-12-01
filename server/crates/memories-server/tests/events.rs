@@ -128,7 +128,7 @@ async fn recent_events_use_the_python_slice_and_the_read_scope() {
     let (_, v) = call(&st, "GET", "/events/recent", ADMIN, None).await;
     assert_eq!(v["count"], 5);
 
-    // A scoped key sees its sources and the events with no source.
+    // A scoped key sees only its sources: no event with no source (finding 38).
     let ro = ro_key(&st).await;
     let (_, v) = call(&st, "GET", "/events/recent", &ro, None).await;
     let ids: Vec<Value> = v["events"]
@@ -137,8 +137,8 @@ async fn recent_events_use_the_python_slice_and_the_read_scope() {
         .iter()
         .map(|e| e["data"]["id"].clone())
         .collect();
-    assert_eq!(ids, vec![json!(0), json!(2), json!(3), Value::Null]);
-    assert_eq!(v["count"], 4);
+    assert_eq!(ids, vec![json!(0), json!(3)]);
+    assert_eq!(v["count"], 2);
 
     let (s, v) = call(&st, "GET", "/events/recent?limit=x", ADMIN, None).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
