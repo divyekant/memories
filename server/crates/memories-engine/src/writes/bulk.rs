@@ -272,7 +272,7 @@ impl Writer {
         Ok(json!({"from_id": from_id, "to_id": to_id, "type": link_type, "created_at": created_at}))
     }
 
-    fn linked(&self, from_id: i64, to_id: i64, link_type: &str, source: &str) {
+    pub(super) fn linked(&self, from_id: i64, to_id: i64, link_type: &str, source: &str) {
         self.events.emit(
             "memory.linked",
             json!({"from_id": from_id, "to_id": to_id, "type": link_type, "source": source}),
@@ -382,7 +382,23 @@ impl Writer {
 
     /// `resolve_conflicts` with the `newest_wins` policy. `max` 0 has no limit.
     pub async fn resolve_conflicts(&self, dry_run: bool, max: usize) -> Result<Value> {
+        self.resolve_conflicts_older(dry_run, max, 0).await
+    }
+
+    /// [`Self::resolve_conflicts`] for the conflicts that were flagged
+    /// `min_age_days` days ago or more (by `created_at` of the flagging
+    /// record). A newer conflict, or one with no date, stays in
+    /// `GET /memory/conflicts` for review (finding 21). `waiting_count` is
+    /// the count of conflicts left for this reason.
+    pub async fn resolve_conflicts_older(
+        &self,
+        dry_run: bool,
+        max: usize,
+        min_age_days: i64,
+    ) -> Result<Value> {
         let _g = self.lock.lock().await;
+        let cutoff = PyDateTime::now_utc().utc_us() - min_age_days * 86_400_000_000;
+        let mut waiting = 0;
         let policy = "newest_wins";
         let now_iso = now();
         // The flagging records, in ID order. Python reads all records; only a
@@ -420,6 +436,17 @@ impl Writer {
             let (true, Some(cw)) = (!skip, cw) else {
                 continue;
             };
+            if min_age_days > 0 {
+                let flagged = cache[&mid]
+                    .field("created_at")
+                    .and_then(|v| v.as_str().map(|t| t.replace('Z', "+00:00")))
+                    .and_then(|t| PyDateTime::fromisoformat(&t))
+                    .map(|t| t.or_utc().utc_us());
+                if flagged.is_none_or(|t| t > cutoff) {
+                    waiting += 1;
+                    continue;
+                }
+            }
             if max > 0 && resolved.len() + orphaned.len() >= max {
                 break;
             }
@@ -518,12 +545,17 @@ impl Writer {
             resolved.push(json!({"kept": winner_id, "archived": loser_id, "flagger": mid}));
         }
         self.store_all(&cache, &dirty).await?;
-        Ok(json!({
+        let mut out = json!({
             "dry_run": dry_run, "policy": policy,
             "resolved": resolved, "needs_review": review, "orphaned": orphaned,
             "resolved_count": resolved.len(), "needs_review_count": review.len(),
             "orphaned_count": orphaned.len(),
-        }))
+        });
+        // The route reply stays the v5 reply (no age limit).
+        if min_age_days > 0 {
+            out["waiting_count"] = json!(waiting);
+        }
+        Ok(out)
     }
 
     /// Writes the changed records of `resolve_conflicts`.

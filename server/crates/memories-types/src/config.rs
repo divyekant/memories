@@ -37,6 +37,8 @@ pub const VARS: &[(&str, Use)] = &[
     ("CLOUD_SYNC_PREFIX", NotUsed),
     ("CLOUD_SYNC_REGION", NotUsed),
     ("CLOUD_SYNC_SECRET_KEY", NotUsed),
+    // Rust only: a consolidation keeps one source and archives (2026-12-01).
+    ("CONSOLIDATION_ARCHIVE", Supported),
     ("DATA_DIR", Supported),
     ("DOCTRINE_IDENTICAL_THRESHOLD", Supported),
     // Rust only: the duplicate checks read only the target source (2026-11-30).
@@ -81,10 +83,16 @@ pub const VARS: &[(&str, Use)] = &[
     ("EXTRACT_REFUSED_TARGET_ADD", Supported),
     ("EXTRACT_SIMILAR_PER_FACT", Supported),
     ("EXTRACT_SIMILAR_TEXT_CHARS", Supported),
+    // Rust only: a job target must be in the AUDN prompt; DELETE archives (2026-12-01).
+    ("EXTRACT_TARGET_GUARD", Supported),
     ("EXTRACT_TRAINING_DATA_DIR", NotUsed),
     ("FORWARDED_ALLOW_IPS", Supported),
+    // Rust only: keyword tokens lose end punctuation (finding 15, 2026-12-01).
+    ("KEYWORD_TRIM_PUNCTUATION", Supported),
     ("MAINTENANCE_CONFLICT_DRAIN", Supported),
     ("MAINTENANCE_CONFLICT_MAX", Supported),
+    // Rust only: the conflict job resolves only older conflicts (2026-12-01).
+    ("MAINTENANCE_CONFLICT_MIN_AGE_DAYS", Supported),
     ("MAINTENANCE_ENABLED", Supported),
     ("MAX_BACKUPS", Supported),
     ("MAX_EXTRACT_MESSAGE_CHARS", Supported),

@@ -499,3 +499,56 @@ async fn deduplicate_skips_archived_records() {
     assert!(s.exists(new) && s.exists(r[0]));
     s.cleanup().await;
 }
+
+/// Finding 21: the scheduled conflict job resolves only a conflict flagged
+/// `min_age_days` ago or more. A new conflict stays for review.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs QDRANT_TEST_URL and ORT_DYLIB_PATH"]
+async fn a_new_conflict_waits_for_review() {
+    let s = setup("confage").await;
+    let w = &s.writer;
+    let old_a = s.add_meta("Port is 80.", "team/c", json!({})).await;
+    let new_flag = s
+        .add_meta("Port is 8080.", "team/c", json!({"conflicts_with": old_a}))
+        .await;
+    let old_b = s.add_meta("Host is alpha.", "team/c", json!({})).await;
+    let aged_flag = s
+        .add_meta("Host is beta.", "team/c", json!({"conflicts_with": old_b}))
+        .await;
+    let past = |days: i64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_micros() as i64;
+        memories_engine::rank::PyDateTime::from_unix_us(now - days * 86_400_000_000).isoformat_utc()
+    };
+    for (id, days) in [(old_b, 20), (aged_flag, 10)] {
+        let at = past(days);
+        let m = Map::from_iter([
+            ("created_at".to_owned(), json!(at)),
+            ("document_at".to_owned(), json!(at)),
+        ]);
+        w.engine.store.set_payload(&[id as u64], m).await.unwrap();
+    }
+
+    let r = w.resolve_conflicts_older(false, 0, 7).await.unwrap();
+    assert_eq!(
+        r["resolved"],
+        json!([{"kept": aged_flag, "archived": old_b, "flagger": aged_flag}]),
+        "{r}"
+    );
+    assert_eq!(r["waiting_count"], 1);
+    assert_eq!(s.field(old_b, "archived").await, Some(json!(true)));
+    // The new conflict keeps its flag, and no record of it is archived.
+    assert_eq!(
+        s.field(new_flag, "conflicts_with").await,
+        Some(json!(old_a))
+    );
+    assert_eq!(s.field(old_a, "archived").await, None);
+    assert_eq!(s.field(new_flag, "archived").await, None);
+    // The route rule (no age limit) has no `waiting_count`.
+    let route = w.resolve_conflicts(true, 0).await.unwrap();
+    assert!(route.get("waiting_count").is_none());
+    assert_eq!(route["resolved_count"], 1);
+    s.cleanup().await;
+}

@@ -664,9 +664,12 @@ Merge clusters of similar memories with the LLM. The query parameter `dry_run` d
 
 ### POST /maintenance/prune
 
-Prune stale memories (retrieval stats and age). The query parameter `dry_run` defaults to `true`. Admin only.
+Archive stale detail memories. A candidate is a memory that no search returned, that is older than 60 days, and that is not pinned, not archived, not a decision or a learning, and not in a `project/` source. A prune does not delete: `PATCH /memory/{id}` with `archived: false` brings a memory back.
 
-**Response:** `{"candidates": 4, "pruned": 0, "dry_run": true}`
+**Query params:**
+- `dry_run` (boolean, default `true`): count the candidates and change nothing
+
+One run archives at most 500 memories. The reply has `candidates`, `pruned` (the count of archived memories) and `dry_run`. Admin only.
 
 ---
 

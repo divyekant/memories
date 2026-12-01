@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Fixed (server, finding 2)
+
+- An extraction job archives the target of a DELETE (`archived_by_extraction_job`) and does not delete it. A DELETE, UPDATE or CONFLICT target that the AUDN prompt did not show is refused: an UPDATE or CONFLICT adds the fact as new (`refused_old_id`), and a DELETE is `skipped` (`not_shown`). A refused target never makes the job retry. `EXTRACT_TARGET_GUARD=false` gives the v5.19.0 rule. `POST /memory/extract/commit` keeps the v5.19.0 rule.
+- A consolidation archives its members (`superseded_by`) and links them to the merged record (`supersedes`). It does not delete them. A reply item that is not a string stops the merge: `[null]` no longer stores the text `None`.
+- Each automatic archive (extraction, consolidation, conflict job, prune) writes one `memory.auto_archived` audit row with the ID and the job when `AUDIT_LOG=true`.
+
+### Fixed (server, finding 21)
+
+- A consolidation cluster has one source. `CONSOLIDATION_ARCHIVE=false` gives the v5.19.0 rule (all sources, delete).
+- The scheduled conflict job resolves only a conflict flagged 7 days ago or more (`MAINTENANCE_CONFLICT_MIN_AGE_DAYS`). A new conflict stays in `GET /memory/conflicts`.
+
+### Fixed (server, finding 15 deploy step)
+
+- The keyword pass state records the tokenizer version. A store whose last pass used the old tokens runs one background keyword pass at the next start, so production needs no manual pass. `KEYWORD_TRIM_PUNCTUATION=false` keeps the v5.19.0 tokens, for the parity runs only.
+
 ### Fixed (hooks, finding 17 part 1)
 
 - The prompt hook `memory-query.sh` gives each memory as text once in a session. A memory that the session got before is removed from the results. If all results are repeats, the hook gives the note for no candidates and does not run one more search. A pointer line (active search) does not count.
@@ -98,6 +113,8 @@
 
 ### Changed
 
+- **A prune archives and does not delete.** `POST /maintenance/prune` and the scheduled prune set `archived: true` and `_prune_archived_at` on each candidate. `PATCH /memory/{id}` with `archived: false` brings a memory back. A decision or a learning is never a candidate. One run archives at most 500 memories. Before this change, each weekly run permanently deleted the candidates.
+- **The scheduled prune and the scheduled consolidation are off by default.** Set `MAINTENANCE_PRUNE=true` or `MAINTENANCE_CONSOLIDATION=true` to start them. With `MAINTENANCE_ENABLED=true` and no other setting, only the conflict queue runs. If your install used the scheduled consolidation or prune, add the new settings to keep them. Decision record: `docs/decisions/2026-11-29-prune-archives.md`.
 - The image sets `ORT_DISABLE_TELEMETRY=1`. This is a second guard next to the explicit telemetry disable in the server code.
 
 ### Fixed (CLI)

@@ -409,7 +409,7 @@ pub async fn migrate(
         .map_or(0, |d| d.as_secs());
     stores
         .state
-        .finish_keyword_pass(avgdl, now)
+        .finish_keyword_pass(avgdl, now, keyword::tokenizer_version())
         .map_err(|e| e.to_string())?;
     stores
         .state

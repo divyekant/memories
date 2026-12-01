@@ -1173,7 +1173,9 @@ The Rust server reads the variables of the v5 Python server, with the same names
 | `METRICS_TREND_SAMPLES` | `120` | Memory trend sample window exposed by `/metrics` |
 | `AUDIT_LOG` | `false` | `true` writes the audit trail to `$DATA_DIR/audit.db` |
 | `USAGE_TRACKING` | (off) | Opt-in usage analytics in `$DATA_DIR/usage.db` |
-| `MAINTENANCE_ENABLED` | `false` | Scheduled consolidation and pruning (needs an extraction provider) |
+| `MAINTENANCE_ENABLED` | `false` | Scheduled maintenance (needs an extraction provider). Runs the conflict queue each day |
+| `MAINTENANCE_PRUNE` | `false` | With `MAINTENANCE_ENABLED`: each week, archive details that are older than 60 days and that no search returned. A prune does not delete |
+| `MAINTENANCE_CONSOLIDATION` | `false` | With `MAINTENANCE_ENABLED`: each day, merge clusters of similar memories with the LLM. The merge deletes the originals |
 | `PORT` | `8000` | Internal service port |
 
 Not used on v6 (the server logs one line if set): `WORKSPACE_DIR`, `EMBED_BASE_URL`, `EMBED_API_KEY`, `EMBED_COLLECTION`, `EMBED_ALLOW_SPACE_REBIND`, `MEMORIES_PERSIST_DELAY_SEC`, `MEMORY_TRIM_*`, `EMBEDDER_AUTO_RELOAD_*`, `EXTRACT_TRAINING_DATA_DIR`, `CLOUD_SYNC_*`, `SHADOW_*`.

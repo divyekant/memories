@@ -69,7 +69,7 @@ start_python() {
 start_rust() {
   API_KEY="$key" DATA_DIR="$work/rust" AUDIT_LOG=true USAGE_TRACKING=true \
     QDRANT_COLLECTION="$collection" EXTRACT_PROVIDER=ollama OLLAMA_URL="http://127.0.0.1:$llm_port" \
-    "$rust_bin" serve --port "$rs_port" >> "$work/rust.log" 2>&1 &
+    KEYWORD_TRIM_PUNCTUATION=false CONSOLIDATION_ARCHIVE=false "$rust_bin" serve --port "$rs_port" >> "$work/rust.log" 2>&1 &
   pid=$!
   wait_up "$rs_port"
 }
@@ -119,7 +119,7 @@ curl -sf -X POST "$QDRANT_URL/collections/${collection}_v2/points/payload?wait=t
 import json, sys
 r = {c["name"]: c["response"]["body"] for c in map(json.loads, open(sys.argv[1]))}
 res = r["consolidate"]["results"]
-print(f"enforce archived {r['enforce']['summary']['archived']}, pruned {r['prune']['pruned']}, "
+print(f"enforce archived {r['enforce']['summary']['archived']}, "
       f"consolidated {sum(1 for x in res if x['merged_count'])} of {len(res)} clusters "
       f"({sum(1 for x in res if 'error' in x)} with an LLM reply that is not JSON), "
       f"records {len(r['inv-0']['would_delete'])} -> {len(r['inv-3']['would_delete'])}")

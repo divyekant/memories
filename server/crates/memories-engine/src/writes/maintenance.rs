@@ -11,7 +11,9 @@ use memories_store::NewPoint;
 use memories_types::Record;
 use serde_json::{Map, Value, json};
 
-use super::{CHUNK, NewMemory, Result, Writer, avgdl, is_pinned, source_of, text_of};
+use super::{
+    CHUNK, NewMemory, Patch, Result, WriteError, Writer, avgdl, is_pinned, source_of, text_of,
+};
 use crate::keyword::doc_vector;
 use crate::policy::{
     TrustedAuthorship, is_project_source, is_reserved_namespace_source, parse_memory_source,
@@ -31,9 +33,10 @@ const CLUSTER_SIMILARITY: f64 = 0.75;
 const CLUSTER_MIN: usize = 3;
 const CLUSTER_MAX_CANDIDATES: usize = 500;
 const CLUSTER_NEIGHBORS: usize = 10;
-/// `find_prune_candidates` defaults.
+/// `find_prune_candidates` default.
 const PRUNE_DETAIL_DAYS: i64 = 60;
-const PRUNE_DECISION_DAYS: i64 = 120;
+/// Most records that one prune run archives.
+pub const PRUNE_MAX: usize = 500;
 pub const CHANGED: &str = "cluster changed while consolidation was running";
 
 /// `(now - ts).days` of two aware values.
@@ -246,7 +249,8 @@ fn action(r: &Record, age: i64, conf: f64, reasons: Vec<Value>, kind: &str) -> V
 // ---- prune -------------------------------------------------------------------
 
 /// `find_prune_candidates`: the IDs of the stale records that no search
-/// returned, in record order.
+/// returned, in record order. Not as Python: a decision or a learning is
+/// never a candidate, because no search hit yet does not show that it is stale.
 pub fn prune_candidates(
     records: &[Record],
     unretrieved: &HashSet<i64>,
@@ -264,6 +268,8 @@ pub fn prune_candidates(
         })
         .filter(|r| !promotion_protected(r, now, retention_days))
         .filter(|r| !flag(r, "pinned") && !flag(r, "archived"))
+        // A record that a prune archived and a user restored stays.
+        .filter(|r| r.field("_prune_archived_at").is_none())
         .filter(|r| unretrieved.contains(&(r.id as i64)))
         .filter(|r| {
             let Some(created) = first_str(r, &["created_at", "timestamp"]) else {
@@ -276,12 +282,9 @@ pub fn prune_candidates(
                 .field("category")
                 .and_then(|v| v.as_str().map(str::to_lowercase))
                 .unwrap_or_else(|| "detail".into());
-            let limit = if category == "decision" || category == "learning" {
-                PRUNE_DECISION_DAYS
-            } else {
-                PRUNE_DETAIL_DAYS
-            };
-            age_days(now, &created) > limit
+            category != "decision"
+                && category != "learning"
+                && age_days(now, &created) > PRUNE_DETAIL_DAYS
         })
         .map(|r| r.id as i64)
         .collect()
@@ -638,6 +641,30 @@ impl Writer {
         Ok(out)
     }
 
+    /// Archives one prune candidate and records the time in
+    /// `_prune_archived_at`. A prune never deletes: `PATCH /memory/{id}` with
+    /// `archived: false` brings the record back. `false`: the record is gone
+    /// or pinned after the scan, or its source accepts no write without an author.
+    pub async fn archive_pruned(&self, id: i64, at: &str) -> Result<bool> {
+        let _g = self.lock.lock().await;
+        if !self.record(id).await?.is_some_and(|r| !is_pinned(&r)) {
+            return Ok(false);
+        }
+        let patch = Patch {
+            archived: Some(true),
+            metadata_patch: Some(Map::from_iter([(
+                "_prune_archived_at".to_owned(),
+                json!(at),
+            )])),
+            ..Patch::default()
+        };
+        match self.update_locked(id, patch, None, false).await {
+            Ok(_) => Ok(true),
+            Err(WriteError::Policy(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     /// `find_clusters`: groups of at least 3 similar records (vector
     /// similarity 0.75 or more) for consolidation. Each member is the record
     /// as JSON. `seed` picks the sample when there are more than 500 candidates.
@@ -675,12 +702,15 @@ impl Writer {
                 continue;
             }
             let seed_source = source_of(&seed_rec);
-            let reserved = is_reserved_namespace_source(&seed_source);
+            // One cluster has one source (finding 21). Python v5.19.0 limited
+            // only a reserved source.
+            let one_source =
+                self.consolidation_archive || is_reserved_namespace_source(&seed_source);
             let args = SearchArgs {
                 query: text_of(&seed_rec).unwrap_or_default(),
                 k: CLUSTER_NEIGHBORS,
                 scope: Scope {
-                    source_exact: reserved.then(|| seed_source.clone()),
+                    source_exact: one_source.then(|| seed_source.clone()),
                     source_prefix: (!source_prefix.is_empty()).then(|| source_prefix.to_owned()),
                     ..Scope::default()
                 },
@@ -699,7 +729,7 @@ impl Writer {
                     continue;
                 }
                 let hit_source = member_str(&hit, "source");
-                if reserved {
+                if one_source {
                     if hit_source != seed_source {
                         continue;
                     }
@@ -720,8 +750,12 @@ impl Writer {
     }
 
     /// `replace_consolidation_cluster`: under the write lock, check that no
-    /// member changed, add the new texts, then delete the members. A failed
-    /// check gives `{"error": ...}` and changes nothing.
+    /// member changed, add the new texts, then archive the members. Each
+    /// member gets `superseded_by` (the first new record), and each new
+    /// record has a `supersedes` link to each member (finding 2; Python
+    /// v5.19.0 deleted the members). A journal entry (`merge`) completes the
+    /// archive after a stop. A failed check gives `{"error": ...}` and
+    /// changes nothing.
     pub async fn replace_consolidation_cluster(
         &self,
         cluster: &[Value],
@@ -759,7 +793,7 @@ impl Writer {
             }
             validate_project_write(text, source, Some(&trusted))?;
         }
-        let items = new_texts
+        let items: Vec<NewMemory> = new_texts
             .iter()
             .map(|t| NewMemory {
                 text: t.clone(),
@@ -770,19 +804,60 @@ impl Writer {
                 ])),
             })
             .collect();
-        let added = self
-            .add_locked(items, false, Some(&trusted), Vec::new())
-            .await?;
-        if added.is_empty() {
+        if items.is_empty() {
             return Ok(json!({"error": "add_memories stored nothing; originals left untouched"}));
         }
-        // `delete_memories(old_ids)`: pinned records stay; more than 10 make a snapshot.
+        let at = super::now();
+        let links: Vec<Value> = old_ids
+            .iter()
+            .map(|id| json!({"to_id": id, "type": "supersedes", "created_at": at}))
+            .collect();
+        let extra = vec![Map::from_iter([("links".to_owned(), json!(links))]); items.len()];
         let unique: Vec<u64> = old_ids
             .iter()
             .map(|&i| i as u64)
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
+        if !self.consolidation_archive {
+            return self.replace_v5(items, &trusted, &old_ids, unique).await;
+        }
+        let reserved = self.e().state.reserve_ids(items.len() as u64)?;
+        let first = reserved.start;
+        let added: Vec<u64> = reserved.clone().collect();
+        let op = json!({"op": "merge", "ids": unique, "new": first});
+        let entry = self.begin(&op)?;
+        let steps = async {
+            self.put_new(items, Some(&trusted), extra, reserved).await?;
+            for &n in &added {
+                for &o in &old_ids {
+                    self.linked(n as i64, o, "supersedes", source);
+                }
+            }
+            let records = self.records(&unique).await?;
+            self.archive(records, Some(first)).await
+        };
+        let done = steps.await;
+        self.close(entry, &op, done).await?;
+        Ok(json!({"added_ids": added, "archived_ids": old_ids}))
+    }
+
+    /// The v5.19.0 replacement (`CONSOLIDATION_ARCHIVE=false`): add the new
+    /// texts with no links, then delete the members (`delete_memories`:
+    /// pinned records stay; more than 10 make a snapshot).
+    async fn replace_v5(
+        &self,
+        items: Vec<NewMemory>,
+        trusted: &TrustedAuthorship,
+        old_ids: &[i64],
+        unique: Vec<u64>,
+    ) -> Result<Value> {
+        let added = self
+            .add_locked(items, false, Some(trusted), Vec::new())
+            .await?;
+        if added.is_empty() {
+            return Ok(json!({"error": "add_memories stored nothing; originals left untouched"}));
+        }
         let delete: Vec<Record> = self
             .records(&unique)
             .await?
@@ -866,7 +941,7 @@ mod tests {
     }
 
     #[test]
-    fn prune_takes_old_unretrieved_records_by_category() {
+    fn prune_takes_old_unretrieved_details_only() {
         let records = vec![
             rec(json!({"id": 1, "source": "a/x", "created_at": "2026-09-01T00:00:00Z"})),
             rec(
@@ -883,9 +958,19 @@ mod tests {
             rec(json!({"id": 7, "source": "a/x", "created_at": "bad"})),
             rec(json!({"id": 8, "source": "a/x", "created_at": "2026-01-01T00:00:00Z"})),
             rec(json!({"id": 9, "source": "a/x", "created_at": "2026-09-17T11:00:00Z"})),
+            rec(
+                json!({"id": 10, "source": "a/x", "created_at": "2026-01-01T00:00:00Z", "category": "decision"}),
+            ),
+            rec(
+                json!({"id": 11, "source": "a/x", "created_at": "2026-01-01T00:00:00Z", "category": "learning"}),
+            ),
+            rec(
+                json!({"id": 12, "source": "a/x", "created_at": "2026-01-01T00:00:00Z", "_prune_archived_at": "2026-11-01T00:00:00+00:00"}),
+            ),
         ];
-        let unretrieved: HashSet<i64> = [1, 2, 3, 4, 5, 6, 7, 9].into_iter().collect();
-        // 1: 76 days > 60. 2: a decision, 76 <= 120. 8: retrieved. 9: 60 days, not more.
+        let unretrieved: HashSet<i64> = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12].into_iter().collect();
+        // 1: 76 days > 60. 2, 10, 11: a decision or a learning is never a candidate.
+        // 8: retrieved. 9: 60 days, not more. 12: restored after an earlier prune.
         assert_eq!(
             prune_candidates(&records, &unretrieved, &now(), 90),
             vec![1, 3, 6]

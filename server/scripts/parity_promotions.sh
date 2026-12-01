@@ -61,7 +61,7 @@ QDRANT_URL="$qdrant_url" QDRANT_COLLECTION="$collection" DATA_DIR="$work/data" \
 
 # 3. Rust.
 API_KEY="$key" DATA_DIR="$work/data" AUDIT_LOG=true USAGE_TRACKING=true \
-  QDRANT_URL="$qdrant_url" QDRANT_COLLECTION="$collection" \
+  QDRANT_URL="$qdrant_url" QDRANT_COLLECTION="$collection" KEYWORD_TRIM_PUNCTUATION=false \
   "$rust_bin" serve --port "$rs_port" > "$work/rust.log" 2>&1 &
 pid=$!
 wait_up "$rs_port"
