@@ -73,6 +73,8 @@ enum Command {
 const KEY_USAGE_FLUSH: Duration = Duration::from_secs(5);
 /// The interval for writing the `last_reinforced_at` values of searches.
 const REINFORCE_FLUSH: Duration = Duration::from_secs(2);
+/// How long a stop waits for a running extraction job (finding 13).
+const EXTRACT_STOP_WAIT: Duration = Duration::from_secs(30);
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -486,7 +488,8 @@ async fn serve(port: u16, state: Arc<AppState>, migrate_first: Option<Config>) {
     let flusher = tokio::spawn(flush_key_usage_forever(state.clone()));
     let reinforcer = tokio::spawn(flush_reinforcements_forever(state.clone()));
     let refresher = tokio::spawn(refresh_keywords_forever(state.clone()));
-    // A running job stays `running` in state.db at a stop; the next start puts it back.
+    // A job that runs at a stop gets up to 30 s to finish. After that it
+    // stays `running` in state.db, and the next start puts it back.
     let workers = memories_server::extract::spawn_workers(&state);
     let webhooks = memories_server::events::spawn_webhooks(state.clone());
     let history = tokio::spawn(memories_server::history::run(state.clone()));
@@ -523,7 +526,13 @@ async fn serve(port: u16, state: Arc<AppState>, migrate_first: Option<Config>) {
     reinforcer.abort();
     // A stop between two batches is safe: the next start continues the pass.
     refresher.abort();
-    workers.iter().for_each(|w| w.abort());
+    let deadline = tokio::time::Instant::now() + EXTRACT_STOP_WAIT;
+    for w in workers {
+        let abort = w.abort_handle();
+        if tokio::time::timeout_at(deadline, w).await.is_err() {
+            abort.abort();
+        }
+    }
     webhooks.abort();
     history.abort();
     if let Some(s) = scheduler {

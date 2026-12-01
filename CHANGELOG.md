@@ -10,6 +10,7 @@
 
 ### Fixed (extraction)
 
+- An extraction UPDATE supersedes the old memory: it adds the new record first, then archives the old record, with a journal entry. Before this change, a failed add left the old record archived with no replacement. `"new_text": null` or a blank `new_text` now uses the fact text, not the text `None`. An UPDATE on a pinned, archived or missing target, or with an ID that is not a number, adds the fact as a new memory (`EXTRACT_REFUSED_TARGET_ADD`, default `true`). At a stop, the server waits up to 30 s for the running extraction job. Decision: `docs/decisions/2026-12-01-extract-update-supersede.md`.
 - A failed extraction no longer ends as `completed`. A provider failure, a reply cut at the token limit (`max_tokens`, `length`), or a job where every action fails makes the queue retry. After 3 tries the job is `failed` with the error. The usage row has an `error` column. Decision: `docs/decisions/2026-11-30-extract-failure-retry.md`.
 
 ### Fixed (Stop hook)

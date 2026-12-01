@@ -75,6 +75,8 @@ pub const VARS: &[(&str, Use)] = &[
     ("EXTRACT_PROVIDER", Supported),
     ("EXTRACT_QUEUE_MAX", Supported),
     ("EXTRACT_REDACT_SECRETS", Supported),
+    // Rust only: an UPDATE with a refused target adds the fact (2026-12-01).
+    ("EXTRACT_REFUSED_TARGET_ADD", Supported),
     ("EXTRACT_SIMILAR_PER_FACT", Supported),
     ("EXTRACT_SIMILAR_TEXT_CHARS", Supported),
     ("EXTRACT_TRAINING_DATA_DIR", NotUsed),

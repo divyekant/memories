@@ -709,3 +709,50 @@ async fn a_failed_extraction_is_retried_then_failed() {
         workers.iter().for_each(|w| w.abort());
     }
 }
+
+/// A pipeline that takes 300 ms.
+struct Slow;
+
+impl Pipeline for Slow {
+    fn run(&self, _state: Arc<AppState>, _request: Value) -> PipelineFuture {
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            Ok(json!({"stored_count": 0}))
+        })
+    }
+}
+
+/// Finding 13 (2026-11-30): at shutdown a worker completes the running job
+/// and takes no new job.
+#[tokio::test]
+async fn a_stop_lets_the_running_job_finish() {
+    let ecfg = ExtractConfig {
+        workers: 1,
+        ..ExtractConfig::default()
+    };
+    let st = state_with(&config(false), ecfg, None, Some(Arc::new(Slow)));
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let body = json!({"messages": MESSAGES, "source": "claude-code/x"});
+        let r = send(&st, "POST", "/memory/extract", ADMIN, Some(body)).await;
+        ids.push(r.body["job_id"].as_str().unwrap().to_owned());
+    }
+    let workers = spawn_workers(&st);
+    let status = |id: &str| {
+        let st = st.clone();
+        let path = format!("/memory/extract/{id}");
+        async move { send(&st, "GET", &path, ADMIN, None).await.body["status"].clone() }
+    };
+    while status(&ids[0]).await != "running" {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    st.shutdown.send_replace(true);
+    for w in workers {
+        tokio::time::timeout(Duration::from_secs(5), w)
+            .await
+            .expect("the worker stops after the job")
+            .unwrap();
+    }
+    assert_eq!(status(&ids[0]).await, "completed");
+    assert_eq!(status(&ids[1]).await, "queued");
+}

@@ -28,8 +28,9 @@ dk approved the fix on 2026-11-30.
 - If each action of the job failed with a store error (for example, the store
   is down), the try ends. Nothing was written, so the next try adds no
   duplicate. A refused target (another source, a pinned record, a missing
-  record) is the same on each try, so it stays an `error` action and the job
-  completes.
+  record) is the same on each try, so it stays an `error` action, or becomes a
+  fallback add (`docs/decisions/2026-12-01-extract-update-supersede.md`), and
+  the job completes.
 - The usage table `extraction_outcomes` has a new column `error`. A job that
   fails for good writes one row with the error and 0 for each count.
   `GET /metrics/extraction-quality` shows `failed` in `totals` and in each

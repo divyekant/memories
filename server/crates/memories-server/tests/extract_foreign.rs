@@ -92,6 +92,7 @@ async fn a_foreign_target_keeps_the_fact_as_a_new_memory() {
         gate: false,
         threshold: 0.0,
         foreign_add,
+        refused_add: true,
     };
 
     // Python: each foreign target is an error and the fact is lost.
@@ -230,6 +231,7 @@ async fn gate_cases(name: &str, same_source: bool) -> (Vec<Value>, Writer, i64, 
             gate: true,
             threshold: 0.85,
             foreign_add: true,
+            refused_add: true,
         };
         let r = exec.run(&actions(json!([d])), &facts).await.unwrap();
         out.push(r["actions"][0].clone());
@@ -301,6 +303,7 @@ async fn a_job_retries_store_errors_but_not_refused_targets() {
         gate: false,
         threshold: 0.0,
         foreign_add: false,
+        refused_add: true,
     };
     let refused = actions(json!([{"action": "CONFLICT", "fact_index": 0, "old_id": other}]));
     let r = exec.run(&refused, &facts).await.unwrap();
@@ -311,4 +314,128 @@ async fn a_job_retries_store_errors_but_not_refused_targets() {
     let r = exec.run(&add_one, &facts).await;
     assert!(matches!(r, Err(ExecError::Retry(_))), "{r:?}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Finding 13 (2026-11-30): an UPDATE supersedes the old record (add first,
+/// with a journal entry), never stores the text `None`, and keeps the fact of
+/// a refused target as a new memory.
+#[tokio::test]
+#[ignore = "needs a Qdrant server and the embedder: set QDRANT_TEST_URL and ORT_DYLIB_PATH"]
+async fn an_update_supersedes_and_keeps_the_fact_of_a_refused_target() {
+    use memories_engine::writes::Patch;
+
+    let (w, engine, dir) = writer("supersede").await;
+    let src = "eval/mine";
+    let mine = add(&w, "This project deploys on Mondays.", src).await;
+    let blank = add(&w, "Releases are cut by hand.", src).await;
+    let pinned = add(&w, "The release owner is dk.", src).await;
+    let archived = add(&w, "Builds run on the old runner.", src).await;
+    let set = |id, patch| {
+        let w = &w;
+        async move { w.update_memory(id, patch, None, false).await.unwrap() }
+    };
+    set(
+        pinned,
+        Patch {
+            pinned: Some(true),
+            ..Patch::default()
+        },
+    )
+    .await;
+    set(
+        archived,
+        Patch {
+            archived: Some(true),
+            ..Patch::default()
+        },
+    )
+    .await;
+    let facts = vec![
+        json!({"text": "This project deploys on Tuesdays.", "category": "decision"}),
+        json!({"text": "Releases are cut by the bot.", "category": "decision"}),
+        json!({"text": "The release owner is now Sam.", "category": "decision"}),
+        json!({"text": "Builds run on the new runner.", "category": "decision"}),
+        json!({"text": "Deploys need a second reviewer.", "category": "decision"}),
+    ];
+    let decisions = actions(json!([
+        {"action": "UPDATE", "fact_index": 0, "old_id": mine, "new_text": null},
+        {"action": "UPDATE", "fact_index": 1, "old_id": blank, "new_text": "  "},
+        {"action": "UPDATE", "fact_index": 2, "old_id": pinned, "new_text": "x"},
+        {"action": "UPDATE", "fact_index": 3, "old_id": archived},
+        {"action": "UPDATE", "fact_index": 4, "old_id": mine.to_string()},
+    ]));
+    let exec = Exec {
+        writer: &w,
+        source: src,
+        allowed: None,
+        trusted: None,
+        job_id: Some("job-13"),
+        document_at: None,
+        gate: false,
+        threshold: 0.0,
+        foreign_add: false,
+        refused_add: true,
+    };
+    // v5 rule (EXTRACT_REFUSED_TARGET_ADD=false): the fact is lost.
+    let before = engine.catalog().len();
+    let v5 = Exec {
+        refused_add: false,
+        ..exec
+    };
+    let r = v5.run(&decisions[2..], &facts).await.unwrap();
+    let names: Vec<_> = r["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["action"].clone())
+        .collect();
+    assert_eq!(names, ["skipped", "skipped", "error"], "{r}");
+    assert_eq!(engine.catalog().len(), before);
+
+    let r = exec.run(&decisions, &facts).await.unwrap();
+    let acts = r["actions"].as_array().unwrap();
+    let names: Vec<_> = acts.iter().map(|a| a["action"].clone()).collect();
+    assert_eq!(
+        names,
+        [
+            "update",
+            "update",
+            "fallback_add",
+            "fallback_add",
+            "fallback_add"
+        ],
+        "{r}"
+    );
+    for (a, fact) in acts.iter().zip(&facts) {
+        assert_eq!(a["text"], fact["text"], "{a}");
+        let id = a.get("new_id").or(a.get("id")).unwrap().as_i64().unwrap();
+        let rec = w.get(id).await.unwrap();
+        assert_eq!(rec.text.as_deref(), fact["text"].as_str());
+    }
+    for (a, old) in acts[..2].iter().zip([mine, blank]) {
+        let new_id = a["new_id"].as_i64().unwrap();
+        let new = w.get(new_id).await.unwrap();
+        assert_eq!(new.field("supersedes"), Some(json!(old)));
+        let old = w.get(old).await.unwrap();
+        assert_eq!(old.field("archived"), Some(json!(true)));
+        assert_eq!(old.field("superseded_by"), Some(json!(new_id)));
+    }
+    for (a, old) in acts[2..]
+        .iter()
+        .zip([json!(pinned), json!(archived), json!(mine.to_string())])
+    {
+        assert_eq!(a["refused_old_id"], old, "{a}");
+    }
+    assert!(w.get(pinned).await.unwrap().field("archived").is_none());
+    assert_eq!(
+        (
+            &r["stored_count"],
+            &r["updated_count"],
+            &r["fallback_count"]
+        ),
+        (&json!(3), &json!(2), &json!(0))
+    );
+
+    let _ = engine.store.delete_collection().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
