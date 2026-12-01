@@ -1127,7 +1127,7 @@ impl Job<'_> {
         max_facts: usize,
         job_id: &str,
     ) -> Result<Value, PipelineError> {
-        let (system, user) = text::single_call_prompts(messages, rules, max_facts);
+        let (system, user) = text::single_call_prompts(messages, rules);
         let c = self
             .provider
             .complete(&system, &user)

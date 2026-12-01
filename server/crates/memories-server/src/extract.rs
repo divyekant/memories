@@ -52,6 +52,11 @@ const TRIM_INTERVAL: Duration = Duration::from_secs(60);
 const IDLE_POLL: Duration = Duration::from_secs(1);
 /// The tries to write the result of a job before the job stays `running`.
 const WRITE_TRIES: u32 = 5;
+/// A repeat of a `POST /memory/extract` request (same key, source, options
+/// and messages) gets the first job while that job is queued or running, or
+/// up to 1 hour after it completed. A hook resends a spooled request after a
+/// timeout (finding 5), so the first job can still run.
+pub const REPEAT_WINDOW_SEC: f64 = 3600.0;
 
 /// The settings of the queue, with the Python names.
 #[derive(Clone, Debug)]
@@ -658,6 +663,41 @@ fn trusted_authorship(auth: &AuthContext, headers: &HeaderMap) -> Value {
     json!({"author": pid, "origin_client": client, "contributors": [], "source_memory_ids": []})
 }
 
+/// The idempotency key of an extract request: a hash of the caller key, the
+/// source, the options and the messages.
+fn repeat_key(auth: &AuthContext, b: &ExtractBody) -> String {
+    let all = json!([
+        auth.key_id,
+        b.source,
+        b.context,
+        b.debug,
+        b.dry_run,
+        b.document_at,
+        b.promotion_context,
+        b.messages
+    ]);
+    crate::keys::hash_key(&all.to_string())
+}
+
+/// The 202 reply for a job: new, a repeat, or finished at once.
+fn accepted(job_id: &str, status: &str, depth: u64, repeat: bool) -> Response {
+    let mut body = json!({
+        "job_id": job_id,
+        "status": status,
+        "queue_depth": depth,
+        "result_url": format!("/memory/extract/{job_id}"),
+    });
+    if repeat {
+        body["repeat"] = json!(true);
+    }
+    (StatusCode::ACCEPTED, Json(body)).into_response()
+}
+
+fn state_db_error(e: impl std::fmt::Display) -> Response {
+    tracing::error!(error = %e, "state.db: extract job read or write failed");
+    internal_error()
+}
+
 // ---- Routes --------------------------------------------------------------------
 
 pub async fn enqueue(
@@ -694,6 +734,41 @@ pub async fn enqueue(
     } else {
         auth.prefixes.clone()
     };
+    let effective = if body.source.is_empty() {
+        "extract/unknown"
+    } else {
+        &body.source
+    };
+    let mut profile = ex.profiles.lock().unwrap().resolve(effective);
+    let key = repeat_key(&auth, &body);
+    if profile.get("enabled") == Some(&json!(false)) {
+        // Python ignored `enabled: false`. The job completes with no LLM call.
+        let job_id = uuid4_hex();
+        let now = utc_now_iso();
+        let job = json!({
+            "job_id": job_id, "status": "completed", "source": body.source,
+            "context": body.context, "message_length": body.messages.chars().count(),
+            "created_at": now, "started_at": now, "completed_at": now,
+            "auth_key_id": auth.key_id,
+            "result": {"actions": [], "extracted_count": 0, "stored_count": 0,
+                       "updated_count": 0, "deleted_count": 0,
+                       "skipped_reason": "profile_disabled"},
+        });
+        let id = job_id.clone();
+        blocking(&ex.queue, move |q| q.insert_finished(&id, &job))
+            .await
+            .map_err(state_db_error)?;
+        let depth = stats(ex).await?.depth;
+        return Ok(accepted(&job_id, "completed", depth, false));
+    }
+    let k = key.clone();
+    let first = blocking(&ex.queue, move |q| q.repeat_of(&k, REPEAT_WINDOW_SEC))
+        .await
+        .map_err(state_db_error)?;
+    if let Some((job_id, status)) = first {
+        let depth = stats(ex).await?.depth;
+        return Ok(accepted(&job_id, &status, depth, true));
+    }
     if ex.pipeline.is_none() {
         if !ex.cfg.fallback.enabled {
             return Err(deny(
@@ -707,6 +782,7 @@ pub async fn enqueue(
             headers: &headers,
             body: &body,
             allowed: allowed.as_deref(),
+            key: &key,
         };
         return fb.run(&state).await;
     }
@@ -731,12 +807,6 @@ pub async fn enqueue(
         "auth_key_id": auth.key_id,
         "trusted_authorship": authorship,
     });
-    let effective = if body.source.is_empty() {
-        "extract/unknown"
-    } else {
-        &body.source
-    };
-    let mut profile = ex.profiles.lock().unwrap().resolve(effective);
     if body.dry_run {
         profile.insert("dry_run".into(), json!(true));
     }
@@ -753,14 +823,21 @@ pub async fn enqueue(
         "promotion_context": body.promotion_context,
     });
     let (id, max) = (job_id.clone(), ex.cfg.queue_max);
-    let added = blocking(&ex.queue, move |q| q.enqueue(&id, &job, &request, max))
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "state.db: enqueue failed");
-            internal_error()
-        })?;
+    let added = blocking(&ex.queue, move |q| {
+        q.enqueue_once(&id, &job, &request, max, &key, REPEAT_WINDOW_SEC)
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "state.db: enqueue failed");
+        internal_error()
+    })?;
     let depth = match added {
         Enqueue::Queued { depth } => depth,
+        Enqueue::Repeat {
+            job_id,
+            status,
+            depth,
+        } => return Ok(accepted(&job_id, &status, depth, true)),
         Enqueue::Full { depth } => {
             let retry = (depth / ex.cfg.workers.max(1) + 1).clamp(1, 30);
             tracing::warn!("Extract queue full: depth={depth} max={max}");
@@ -894,6 +971,7 @@ struct Fallback<'a> {
     headers: &'a HeaderMap,
     body: &'a ExtractBody,
     allowed: Option<&'a [String]>,
+    key: &'a str,
 }
 
 impl Fallback<'_> {
@@ -954,13 +1032,15 @@ impl Fallback<'_> {
                 }
             }
         }
-        let (id, stored) = (job_id.clone(), job.clone());
-        blocking(&ex.queue, move |q| q.insert_finished(&id, &stored))
-            .await
-            .map_err(|e| {
-                tracing::error!(error = %e, "state.db: fallback job write failed");
-                internal_error()
-            })?;
+        let (id, stored, key) = (job_id.clone(), job.clone(), self.key.to_owned());
+        blocking(&ex.queue, move |q| {
+            q.insert_finished_once(&id, &stored, Some(&key))
+        })
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "state.db: fallback job write failed");
+            internal_error()
+        })?;
         trim(ex).await;
         let source = if body.source.is_empty() {
             "extract/fallback"

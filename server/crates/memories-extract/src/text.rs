@@ -665,18 +665,16 @@ pub fn parse_decisions(reply: &str) -> Result<Vec<Map<String, Value>>, String> {
     Ok(out)
 }
 
-/// The system and user prompts of `extract_and_decide_single_call`.
-pub fn single_call_prompts(
-    messages: &str,
-    rules: Option<&Value>,
-    max_facts: usize,
-) -> (String, String) {
+/// The system and user prompts of `extract_and_decide_single_call`. The user
+/// prompt has all of `messages`, as the standard mode sends it. Python sent
+/// only the first `max_facts * 500` characters (finding 41). The route limits
+/// the text to `MAX_EXTRACT_MESSAGE_CHARS`.
+pub fn single_call_prompts(messages: &str, rules: Option<&Value>) -> (String, String) {
     let system = fill(
         PROMPT_SINGLE_CALL,
         &[("rules_section", &rules_section(rules))],
     );
-    let head: String = messages.chars().take(max_facts * 500).collect();
-    let user = format!("Extract and classify facts from this conversation:\n\n{head}");
+    let user = format!("Extract and classify facts from this conversation:\n\n{messages}");
     (system, user)
 }
 
@@ -706,4 +704,16 @@ pub fn parse_single_call(reply: &str, max_facts: usize) -> Result<Vec<Map<String
         out.push(m);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_call_sends_all_of_the_text() {
+        let long = "User: fact. ".repeat(5_000);
+        let (_, user) = single_call_prompts(&long, None);
+        assert!(user.ends_with(&long));
+    }
 }
