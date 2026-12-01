@@ -324,3 +324,91 @@ async fn forced_stops_leave_no_record_between_two_steps() {
         .await;
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// Finding 12: a client that closes the connection during an add must not
+/// stop the add between two steps. Each point in Qdrant is in the catalog.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs QDRANT_TEST_URL and the embedding model"]
+async fn closed_connections_leave_no_add_between_two_steps() {
+    let qdrant = std::env::var("QDRANT_TEST_URL").expect("set QDRANT_TEST_URL");
+    let name = format!("f12_disconnect_{}", std::process::id());
+    let collection = format!("{name}_v2");
+    let data = std::env::temp_dir().join(&name);
+    let _ = std::fs::remove_dir_all(&data);
+    let log = std::env::temp_dir().join(format!("{name}.log"));
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let port = free_port();
+    let base = format!("http://127.0.0.1:{port}");
+    let mut child = start(&data, port, &qdrant, &name, &log);
+    wait_up(&http, &base, &mut child).await;
+    // One full add loads the model, so that each later add is fast.
+    let first = json!({"text": "first note about the deploy plan", "source": SOURCE});
+    assert!(
+        post(&http, format!("{base}/memory/add"), first)
+            .await
+            .is_some()
+    );
+
+    // The time of one add: the client limits spread around it.
+    let t = Instant::now();
+    let second = json!({"text": "second note about the deploy plan", "source": SOURCE});
+    assert!(
+        post(&http, format!("{base}/memory/add"), second)
+            .await
+            .is_some()
+    );
+    let one = t.elapsed().as_millis().max(4) as u64;
+    for n in 0..200 {
+        // The client closes the connection after 30 % to 130 % of one add.
+        let limit = Duration::from_millis(one * 3 / 10 + jitter(one));
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(limit)
+            .build()
+            .unwrap();
+        let body = json!({"text": format!("note {n} about the release {}", jitter(1_000_000)), "source": SOURCE});
+        let _ = post(&client, format!("{base}/memory/add"), body).await;
+    }
+
+    let count = || async {
+        let r: Value = http
+            .get(format!("{base}/memories/count"))
+            .header("X-API-Key", KEY)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        r["count"].as_u64().unwrap()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (mut served, mut stored) = (0, 1);
+    while Instant::now() < deadline {
+        served = count().await;
+        stored = points(&http, &qdrant, &collection).await.len() as u64;
+        if served == stored {
+            // Two equal reads in a row: no add is still in progress.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if count().await == served
+                && points(&http, &qdrant, &collection).await.len() as u64 == stored
+            {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let _ = http
+        .delete(format!("{qdrant}/collections/{collection}"))
+        .send()
+        .await;
+    let _ = std::fs::remove_dir_all(&data);
+    let _ = std::fs::remove_file(&log);
+    println!("{served} records in the catalog, {stored} points in Qdrant");
+    assert_eq!(
+        served, stored,
+        "the catalog has {served} records and Qdrant has {stored} points"
+    );
+}
