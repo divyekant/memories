@@ -841,12 +841,7 @@ impl Writer {
     /// `delete_memory`: remove the links to the record, then the record.
     pub async fn delete_memory(&self, id: i64, force: bool) -> Result<Value> {
         let _g = self.lock.lock().await;
-        let rec = self.record(id).await?.ok_or_else(|| not_found(id))?;
-        if !force && is_pinned(&rec) {
-            return Err(WriteError::Pinned(format!(
-                "Memory ID {id} is pinned; pass force=true to delete it"
-            )));
-        }
+        let rec = self.deletable(id, force).await?;
         let op = json!({"op": "delete", "id": id});
         let entry = self.begin(&op)?;
         let done = self.delete_steps(id, Some(&rec)).await;
@@ -857,6 +852,22 @@ impl Writer {
             json!({"id": id, "source": source_of(&rec)}),
         );
         Ok(json!({"deleted_id": id, "deleted_text": chars(&text, 100)}))
+    }
+
+    /// The checks of `delete_memory` (with no `force`), with no change. A
+    /// caller that deletes more than one record checks each one first.
+    pub async fn check_delete(&self, id: i64) -> Result<()> {
+        self.deletable(id, false).await.map(|_| ())
+    }
+
+    async fn deletable(&self, id: i64, force: bool) -> Result<Record> {
+        let rec = self.record(id).await?.ok_or_else(|| not_found(id))?;
+        if !force && is_pinned(&rec) {
+            return Err(WriteError::Pinned(format!(
+                "Memory ID {id} is pinned; pass force=true to delete it"
+            )));
+        }
+        Ok(rec)
     }
 
     /// The steps of `delete_memory`: remove the links to `id`, then the record.

@@ -759,6 +759,7 @@ async fn import_smart(
         updated: 0,
     };
     let mut novel = Vec::new();
+    let mut replaced: Vec<i64> = Vec::new();
     for r in records {
         if w.engine.count() == 0 {
             novel.push(new_memory(&r));
@@ -786,8 +787,10 @@ async fn import_smart(
         } else {
             let existing = best.get("created_at").and_then(Value::as_str).unwrap_or("");
             if r.created_at.as_str() > existing {
-                if let (Some(id), false) = (best["id"].as_i64(), cross) {
-                    w.delete_memory(id, false).await?;
+                if let (Some(id), false) = (best["id"].as_i64(), cross)
+                    && !replaced.contains(&id)
+                {
+                    replaced.push(id);
                 }
                 novel.push(new_memory(&r));
                 if cross {
@@ -799,9 +802,18 @@ async fn import_smart(
             }
         }
     }
+    // Finding 27: check each match before the first change, and add the new
+    // records before the delete of the old ones. An error then leaves no
+    // record deleted without its replacement.
+    for &id in &replaced {
+        w.check_delete(id).await?;
+    }
     if !novel.is_empty() {
         c.imported = novel.len();
         w.add_memories(novel, false, trusted).await?;
+    }
+    for id in replaced {
+        w.delete_memory(id, false).await?;
     }
     Ok(c)
 }
