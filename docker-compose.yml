@@ -1,8 +1,16 @@
+x-logging: &logging
+  # Docker keeps at most 3 log files of 10 MB for each container.
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   qdrant:
     image: qdrant/qdrant:v1.15.4
     container_name: qdrant
     restart: unless-stopped
+    logging: *logging
     ports:
       - "127.0.0.1:6333:6333"
       - "127.0.0.1:6334:6334"
@@ -19,8 +27,11 @@ services:
     image: memories:rust
     container_name: memories
     restart: unless-stopped
+    logging: *logging
     depends_on:
       - qdrant
+    # The server waits up to 120 s for running jobs at stop. Docker stops it after 10 s by default.
+    stop_grace_period: 130s
     mem_limit: ${MEMORIES_MEM_LIMIT:-3g}
     ports:
       - "8900:8000"
@@ -97,6 +108,7 @@ services:
     container_name: remote-mcp
     profiles: ["remote-mcp"]
     restart: unless-stopped
+    logging: *logging
     depends_on:
       - memories
     ports:

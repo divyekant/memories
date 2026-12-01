@@ -1259,6 +1259,7 @@ dependencies = [
  "ort",
  "reqwest",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokenizers",
  "tokio",

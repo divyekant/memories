@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Fixed (hooks and MCP server, finding 24)
+
+- Each hook curl call has `--connect-timeout 2`. Before this change, a host that dropped packets made each Stop, PreCompact, SubagentStop and SessionEnd hook wait 30 s, and each prompt wait about 6 s.
+- A timeout before the connect (curl exit 28 with `time_connect` 0) opens the circuit breaker: no connection was made. A timeout after the connect (a slow reply) still does not open it, as in 5.19.0.
+- The stdio MCP server stops a backend request after 15 s (`AbortSignal.timeout(15000)` in `backendFetch`). Before this change, a backend that did not answer stopped the tool call with no limit.
+
+### Security (hooks, finding 29)
+
+- The hooks give the `X-API-Key` header to curl on stdin (`-H @-`), not as an argument. Before this change, other users of the computer could read the key with `ps`.
+
+### Operations (finding 26)
+
+- The compose files give the server 130 s to stop (`stop_grace_period`). The server waits up to 120 s for running jobs. Docker stopped it after 10 s.
+- The compose files rotate the container logs (`json-file`, 3 files of 10 MB).
+- Dependabot opens its PRs against `main`, not `rust-rewrite`.
+- `publish-image.yml` refuses a version tag that is already in the registry.
+- A new download of the default model (`all-MiniLM-L6-v2`) uses the Hub commit `1110a24`, not `main`, and checks the sha256 of each file. A file with a wrong hash is removed, and the start fails. A cache that exists keeps its commit. Other models still use `main` with no hash check.
+
 ### Changed
 
 - Duplicate checks read only the target source (`DUPLICATE_SAME_SOURCE`, default `true`; `false` gives the v5 rules). This covers the novelty gate of extraction, the `deduplicate` flag, the extraction add, and `on_duplicate` of `POST /memory/add`. A memory of another project is never archived or used to drop a fact. Before this change, a changed fact ("retention is 1 day" after "retention is 7 days", similarity 0.959) was dropped. In a local test of 30 changed-value pairs, the 0.85 gate dropped 24. Decision: `docs/decisions/2026-11-30-duplicate-same-source.md`.

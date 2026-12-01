@@ -284,8 +284,13 @@ test_claude_memory_hooks.py::test_hooks_json_posttooluse_matcher_is_server_name_
 test_claude_memory_hooks.py::test_memory_query_injected_context_uses_name_agnostic_toolsearch	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_memory_recall_injected_context_uses_name_agnostic_toolsearch	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_timeout_never_trips_the_breaker	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_connect_timeout_trips_the_breaker	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_every_hook_curl_call_has_a_connect_timeout	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_api_key_is_not_in_the_curl_arguments	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_health_probe_connect_timeout_opens_the_breaker	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_session_start_health_timeout_is_not_reported_unreachable	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_session_start_connection_failure_is_reported_unreachable	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_prompt_search_connect_timeout_reports_down	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_prompt_search_timeout_reports_slow_not_down	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_extract_retries_in_background_when_queue_is_full	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_codex_breaker_names_with_punctuation_are_collision_free	client			tests a client with a fake server; parity/clients.py runs the client live
@@ -536,6 +541,8 @@ test_container_config.py::test_standalone_compose_probe_works_on_both_images	too
 test_container_config.py::test_compose_builds_rust_server	tool			tests a tool that stays after the cutover
 test_container_config.py::test_compose_sets_memory_and_allocator_guardrails	tool			tests a tool that stays after the cutover
 test_container_config.py::test_compose_supports_extraction_env_passthrough	tool			tests a tool that stays after the cutover
+test_container_config.py::test_compose_gives_the_server_time_to_finish_jobs_at_stop	tool			tests a tool that stays after the cutover
+test_container_config.py::test_compose_rotates_container_logs	tool			tests a tool that stays after the cutover
 test_deferred_persist.py::test_many_writes_make_few_saves	internals			calls Python code with no HTTP request: memory_engine.py
 test_deferred_persist.py::test_close_writes_pending_work	internals			calls Python code with no HTTP request: memory_engine.py
 test_deferred_persist.py::test_backup_includes_pending_writes	internals			calls Python code with no HTTP request: memory_engine.py
