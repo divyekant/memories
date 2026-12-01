@@ -315,6 +315,14 @@ if [ "$PROJECT_CONTEXT_ACTIVE" = "true" ]; then
   RESULTS_JSON=$(printf '%s' "$RESULTS_JSON" | _memories_label_project_results "$PROJECT_CONTEXT_ID" 2>/dev/null) || RESULTS_JSON="[]"
 fi
 
+# Finding 17: give each memory as text once in a session. A pointer line
+# (active search) gives no text, so it does not count.
+INJECTED_SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // .sessionId // empty' 2>/dev/null || true)
+if [ "$ACTIVE_SEARCH_REQUIRED" != "1" ] && [ -n "$INJECTED_SESSION_ID" ] && declare -F _memories_drop_injected >/dev/null; then
+  NEW_RESULTS_JSON=$(printf '%s' "$RESULTS_JSON" | _memories_drop_injected "$INJECTED_SESSION_ID" 2>/dev/null) && RESULTS_JSON="$NEW_RESULTS_JSON"
+  printf '%s' "$RESULTS_JSON" | _memories_record_injected "$INJECTED_SESSION_ID" 2>/dev/null || true
+fi
+
 if [ "$ACTIVE_SEARCH_REQUIRED" = "1" ]; then
   RESULTS=$(printf '%s' "$RESULTS_JSON" | jq -r '
     if length == 0 then

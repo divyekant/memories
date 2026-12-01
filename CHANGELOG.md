@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed (hooks, finding 17 part 1)
+
+- The prompt hook `memory-query.sh` gives each memory as text once in a session. A memory that the session got before is removed from the results. If all results are repeats, the hook gives the note for no candidates and does not run one more search. A pointer line (active search) does not count.
+- The record is one file for each session in `~/.config/memories/injected/` (folder mode 0700, file mode 0600, the newest 500 ids). The hooks remove a record older than 7 days. The PostCompact hook removes the record of the session, because the earlier text left the context.
+
+### Fixed (hooks, finding 31 parts 1 and 2)
+
+- `memory-guard.sh` blocks only the `MEMORY.md` that the Memories sync owns: `~/.claude/projects/<folder>/memory/MEMORY.md` of the current project. Before this change, it blocked each file with the name `MEMORY.md`, for example the team memory index of a claude.ai project and `docs/MEMORY.md` in a repository.
+- `memory-rehydrate.sh` and `memory-recall.sh` use one function, `_memories_auto_memory_dir`, for the folder name. Claude Code changes each character that is not a letter or a digit to `-` and keeps the first `-`. Before this change, the rehydrate hook removed the first `-`, did not find the folder, and wrote nothing after a compaction. The recall hook kept `.` and `_`, which Claude Code changes.
+
 ### Fixed (hooks, finding 34)
 
 - The Claude Code hooks send `X-Memories-Client`, `X-Memories-Session-Id` and `X-Memories-Invocation` on `/search`, `/search/batch` and `/memory/extract`, as the Codex hooks do. Before this change, `GET /usage` showed most searches with the client "(unknown)".

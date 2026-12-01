@@ -363,8 +363,7 @@ fi
 # We sync pointers instead of full memory text so models must call memory_search to
 # inspect stored facts, while preserving manually-pinned content above the marker.
 SYNC_MARKER="<!-- SYNCED-FROM-MEMORIES-MCP -->"
-ENCODED_CWD=$(echo "$CWD" | tr '/' '-')
-MEMORY_DIR="$HOME/.claude/projects/${ENCODED_CWD}/memory"
+MEMORY_DIR=$(_memories_auto_memory_dir "$CWD")
 MEMORY_FILE="$MEMORY_DIR/MEMORY.md"
 
 # Create memory dir if it doesn't exist (enables auto-memory for all projects)

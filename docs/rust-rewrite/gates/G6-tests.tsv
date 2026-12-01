@@ -313,6 +313,13 @@ test_claude_memory_hooks.py::test_recall_prefix_keeps_ampersand_and_quote	client
 test_claude_memory_hooks.py::test_memories_url_trailing_slash_is_stripped	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_tool_observe_hook_is_removed	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_client_log_has_a_size_limit	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memory_query_does_not_inject_the_same_memory_twice_in_one_session	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memory_query_pointer_lines_do_not_count_as_injected	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memory_query_record_resets_after_compaction	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memory_query_injected_record_keeps_a_size_limit	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memory_guard_blocks_only_the_memory_md_that_memories_owns	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_auto_memory_dir_matches_the_claude_code_folder_name	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memory_recall_and_rehydrate_use_the_same_memory_folder	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_admin_commands.py::TestAdminStats::test_stats	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_admin_commands.py::TestAdminHealth::test_health	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_admin_commands.py::TestAdminHealth::test_health_connection_error	client			tests a client with a fake server; parity/clients.py runs the client live

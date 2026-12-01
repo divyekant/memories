@@ -30,10 +30,13 @@ if [ -f "$_LIB" ]; then
 else
   _log_info() { :; }; _log_error() { :; }; _log_warn() { :; }
   _exit_if_disabled() { return 0; }
+  _memories_reset_injected() { :; }
 fi
 
 INPUT=$(cat)
 CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // .workspace_roots[0] // .workspaceRoots[0] // empty')
 _exit_if_disabled "$CWD" 2>/dev/null || true
+# The injected text of earlier prompts left the context: reset the record (finding 17).
+_memories_reset_injected "$(printf '%s' "$INPUT" | jq -r '.session_id // .sessionId // empty' 2>/dev/null || true)" 2>/dev/null || true
 
 printf '%s\n' '{"suppressOutput":true}'

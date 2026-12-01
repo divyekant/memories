@@ -451,7 +451,7 @@ curl -s https://memory.yourdomain.com/health   # prod
 | `memory-subagent-recall.sh` | SubagentStart | Sync | Injects project-scoped candidates into a new subagent |
 | `memory-subagent-capture.sh` | SubagentStop | Async | Extracts the subagent transcript with `context=subagent_stop` |
 | `memory-commit.sh` | SessionEnd | Async | One first-routed `context=session_end` enqueue, two-second max-time, no polling; manifest timeout exactly 3 seconds |
-| `memory-guard.sh` | PreToolUse | Sync | Blocks writes to MEMORY.md files |
+| `memory-guard.sh` | PreToolUse | Sync | Blocks writes to the MEMORY.md that the sync owns |
 | `memory-observe.sh` | PostToolUse | Async | Logs memory MCP tool usage with `[codex]` tag |
 | MCP tools + developer instructions | Each new user turn | — | Drives active `memory_search` usage before implementation-heavy or prior-context responses |
 

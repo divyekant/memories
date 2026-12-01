@@ -1665,7 +1665,7 @@ def test_memory_rehydrate_syncs_pointers_not_full_memory_text(tmp_path: Path) ->
         / "home"
         / ".claude"
         / "projects"
-        / "Users-example-memories"
+        / "-Users-example-memories"
         / "memory"
         / "MEMORY.md"
     )
@@ -1709,7 +1709,7 @@ def test_memory_rehydrate_merges_batches_without_similarity_field(tmp_path: Path
     an error, not a fallback. Two prefixes are required: the merge only runs
     once RESULTS is already non-empty."""
     memory_file = (
-        tmp_path / "home" / ".claude" / "projects" / "Users-example-memories" / "memory" / "MEMORY.md"
+        tmp_path / "home" / ".claude" / "projects" / "-Users-example-memories" / "memory" / "MEMORY.md"
     )
     memory_file.parent.mkdir(parents=True)
     memory_file.write_text("# Manual note\n", encoding="utf-8")
@@ -6688,3 +6688,141 @@ def test_client_log_has_a_size_limit(tmp_path: Path, hooks_dir: Path) -> None:
     assert log.stat().st_size <= 1024 * 1024
     assert log.read_text().endswith("new line\n")
     assert log.read_text().startswith("old line\n")
+
+
+# --- Sixth set: findings 17 (part 1) and 31 (parts 1 and 2) ---
+
+_BOTH_COPIES = pytest.mark.parametrize("hooks_dir", [HOOKS_DIR, CODEX_HOOKS_DIR], ids=["claude-code", "codex"])
+
+_REPEAT_TEXT = "Deploy pipeline memory that must reach a session once."
+_REPEAT_RESPONSES = [
+    {
+        "url_suffix": "/search",
+        "source_prefix": prefix,
+        "response": {
+            "results": [{"id": 4242, "source": "claude-code/memories", "text": _REPEAT_TEXT, "similarity": 0.9}],
+            "count": 1,
+        },
+    }
+    for prefix in ("claude-code/memories", "codex/memories", "")
+]
+_REPEAT_PROMPT = "explain the deploy pipeline and the WebhookHandler architecture"
+
+
+def _query_ctx(hooks_dir: Path, tmp_path: Path, session: str, prompt: str = _REPEAT_PROMPT) -> str:
+    payload = {"session_id": session, "cwd": "/Users/example/memories", "prompt": prompt}
+    result, _, _ = _run_hook(hooks_dir / "memory-query.sh", tmp_path, payload, _REPEAT_RESPONSES)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+
+
+@_BOTH_COPIES
+def test_memory_query_does_not_inject_the_same_memory_twice_in_one_session(hooks_dir: Path, tmp_path: Path) -> None:
+    def searches() -> int:
+        lines = (tmp_path / "curl-calls.jsonl").read_text().splitlines()
+        return len([c for c in map(json.loads, lines) if str(c["url"]).endswith("/search")])
+
+    first = _query_ctx(hooks_dir, tmp_path, "s-repeat")
+    assert _REPEAT_TEXT in first
+    after_first = searches()
+
+    second = _query_ctx(hooks_dir, tmp_path, "s-repeat")
+    assert _REPEAT_TEXT not in second
+    assert "no stored memories matched this prompt" in second
+    # All results were repeats: no extra fallback search.
+    assert searches() == 2 * after_first
+
+    assert _REPEAT_TEXT in _query_ctx(hooks_dir, tmp_path, "s-other")
+
+    state = list((tmp_path / "home" / ".config" / "memories" / "injected").iterdir())
+    assert state and all(p.stat().st_mode & 0o777 == 0o600 for p in state)
+    assert oct((state[0].parent).stat().st_mode & 0o777) == "0o700"
+
+
+@_BOTH_COPIES
+def test_memory_query_pointer_lines_do_not_count_as_injected(hooks_dir: Path, tmp_path: Path) -> None:
+    pointer = _query_ctx(hooks_dir, tmp_path, "s-pointer", "do you remember the deploy pipeline and the WebhookHandler")
+    assert _REPEAT_TEXT not in pointer
+    assert _REPEAT_TEXT in _query_ctx(hooks_dir, tmp_path, "s-pointer")
+
+
+@_BOTH_COPIES
+def test_memory_query_record_resets_after_compaction(hooks_dir: Path, tmp_path: Path) -> None:
+    assert _REPEAT_TEXT in _query_ctx(hooks_dir, tmp_path, "s-compact")
+    assert _REPEAT_TEXT not in _query_ctx(hooks_dir, tmp_path, "s-compact")
+
+    payload = {
+        "session_id": "s-compact",
+        "cwd": "/Users/example/memories",
+        "hook_event_name": "PostCompact",
+        "compact_summary": "deploy pipeline work",
+    }
+    result, _, _ = _run_hook(hooks_dir / "memory-rehydrate.sh", tmp_path, payload, [])
+    assert result.returncode == 0, result.stderr
+
+    assert _REPEAT_TEXT in _query_ctx(hooks_dir, tmp_path, "s-compact")
+
+
+def test_memory_query_injected_record_keeps_a_size_limit(tmp_path: Path) -> None:
+    for lib in (HOOKS_DIR / "_lib.sh", CODEX_HOOKS_DIR / "_lib.sh"):
+        ids = json.dumps([{"id": i} for i in range(700)])
+        env = {**os.environ, "HOME": str(tmp_path / lib.parent.name)}
+        script = f'source "{lib}" 2>/dev/null; printf %s "$1" | _memories_record_injected s1; cat "$(_memories_injected_file s1)" | wc -l'
+        out = subprocess.run(["bash", "-c", script, "_", ids], capture_output=True, text=True, env=env, check=True)
+        assert int(out.stdout.strip()) == 500
+
+
+@_BOTH_COPIES
+def test_memory_guard_blocks_only_the_memory_md_that_memories_owns(hooks_dir: Path, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    cwd = "/Users/example/memories"
+
+    def guard(path: str) -> int:
+        payload = {"cwd": cwd, "tool_name": "Write", "tool_input": {"file_path": path}}
+        result, _, _ = _run_hook(hooks_dir / "memory-guard.sh", tmp_path, payload, [])
+        return result.returncode
+
+    assert guard(str(home / ".claude" / "projects" / "-Users-example-memories" / "memory" / "MEMORY.md")) == 2
+    assert guard("/tmp/claude/memory/team/silo/MEMORY.md") == 0
+    assert guard(f"{cwd}/docs/MEMORY.md") == 0
+    assert guard(str(home / ".claude" / "projects" / "-Users-example-other" / "memory" / "MEMORY.md")) == 0
+
+
+@_BOTH_COPIES
+def test_auto_memory_dir_matches_the_claude_code_folder_name(hooks_dir: Path, tmp_path: Path) -> None:
+    script = f'source "{hooks_dir / "_lib.sh"}" 2>/dev/null; _memories_auto_memory_dir "$1"'
+    out = subprocess.run(
+        ["bash", "-c", script, "_", "/home/user/my_repo.v2"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "HOME": "/h"},
+        check=True,
+    )
+    assert out.stdout == "/h/.claude/projects/-home-user-my-repo-v2/memory"
+
+
+def test_memory_recall_and_rehydrate_use_the_same_memory_folder(tmp_path: Path) -> None:
+    def responses(memory_id: int) -> list[dict[str, object]]:
+        return [
+            {
+                "url_suffix": "/search",
+                "source_prefix": "claude-code/memories",
+                "response": {
+                    "results": [{"id": memory_id, "source": "claude-code/memories", "text": "x", "similarity": 0.9}],
+                    "count": 1,
+                },
+            }
+        ]
+
+    cwd = "/Users/example/memories"
+    _, _, home = _run_hook(RECALL_SCRIPT, tmp_path, {"cwd": cwd}, responses(1))
+    folders = list((home / ".claude" / "projects").iterdir())
+    assert [f.name for f in folders] == ["-Users-example-memories"]
+
+    payload = {"cwd": cwd, "hook_event_name": "PostCompact", "compact_summary": "rehydrate folder"}
+    result, _, _ = _run_hook(REHYDRATE_SCRIPT, tmp_path, payload, responses(77))
+    assert result.returncode == 0, result.stderr
+    text = (folders[0] / "memory" / "MEMORY.md").read_text()
+    assert "## Synced from Memories (post-compaction)" in text
+    assert "candidate memory id=77" in text
+    assert [f.name for f in (home / ".claude" / "projects").iterdir()] == ["-Users-example-memories"]

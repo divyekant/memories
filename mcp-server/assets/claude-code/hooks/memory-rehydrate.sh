@@ -35,6 +35,8 @@ else
   _rotate_log() { :; }; _health_check() { return 0; }
   _default_source_prefixes() { echo 'claude-code/{project},codex/{project},learning/{project},wip/{project}'; }
   _hook_deadline_init() { :; }
+  _memories_reset_injected() { :; }
+  _memories_auto_memory_dir() { printf '%s/.claude/projects/%s/memory' "$HOME" "$(printf '%s' "$1" | sed 's/[^a-zA-Z0-9]/-/g')"; }
 fi
 
 _exit_if_disabled 2>/dev/null || true
@@ -46,6 +48,8 @@ _exit_if_disabled 2>/dev/null || true
 _hook_deadline_init
 
 INPUT=$(cat)
+# The injected text of earlier prompts left the context: reset the record (finding 17).
+_memories_reset_injected "$(printf '%s' "$INPUT" | jq -r '.session_id // .sessionId // empty' 2>/dev/null || true)" 2>/dev/null || true
 
 # Extract compact summary
 SUMMARY=$(echo "$INPUT" | jq -r '.compact_summary // empty')
@@ -138,8 +142,7 @@ if [ -n "$RESULTS" ] && [ "$RESULTS" != "[]" ] && [ "$RESULTS" != "null" ]; then
   FORMATTED=$(echo "$RESULTS" | jq -r '.[] | ("- [\(.source // "unknown")]" + (if (.provenance_label // "") != "" then " " + .provenance_label else "" end) + " candidate memory id=\(.id // .memory_id // "unknown"); call memory_search with this source prefix before using it.")' 2>/dev/null)
   if [ -n "$FORMATTED" ]; then
     SYNC_MARKER="<!-- SYNCED-FROM-MEMORIES-MCP -->"
-    ENCODED_CWD=$(echo "$CWD" | sed 's|/|-|g; s|^-||')
-    MEMORY_DIR="$HOME/.claude/projects/${ENCODED_CWD}/memory"
+    MEMORY_DIR=$(_memories_auto_memory_dir "$CWD")
     MEMORY_FILE="$MEMORY_DIR/MEMORY.md"
 
     if [ -d "$MEMORY_DIR" ] && [ -f "$MEMORY_FILE" ]; then

@@ -2125,3 +2125,47 @@ _extract_retry_later() {
   esac
   return 1
 }
+
+# The auto-memory folder of Claude Code for a project folder (finding 31).
+# Claude Code changes each character that is not a letter or a digit to "-".
+# shortcut: no hash for a name longer than 200 characters; add it if Claude Code paths get that long.
+_memories_auto_memory_dir() {
+  printf '%s/.claude/projects/%s/memory' "$HOME" "$(printf '%s' "$1" | sed 's/[^a-zA-Z0-9]/-/g')"
+}
+
+# The record of the memory ids that memory-query.sh gave as text to a
+# session (finding 17). One small owner-only file for each session.
+_memories_injected_file() {
+  printf '%s/injected/%s' "${MEMORIES_STATE_DIR:-$HOME/.config/memories}" "$(printf '%s' "$1" | cksum | tr ' ' '-')"
+}
+
+# Prints the JSON results on stdin without the ids that session $1 got before.
+_memories_drop_injected() {
+  local file
+  file=$(_memories_injected_file "$1")
+  if [ -f "$file" ]; then
+    jq -c --rawfile seen "$file" '($seen | split("\n") | map(select(. != "") | {(.): true}) | add // {}) as $s
+      | map(select($s[(.id // .memory_id // "" | tostring)] | not))'
+  else
+    cat
+  fi
+}
+
+# Adds the ids of the JSON results on stdin to the record of session $1.
+# Keeps the newest 500 ids, and removes records older than 7 days.
+_memories_record_injected() {
+  local file dir
+  file=$(_memories_injected_file "$1")
+  dir=$(dirname "$file")
+  (umask 077; mkdir -p "$dir") 2>/dev/null || return 1
+  (umask 077
+    { cat "$file" 2>/dev/null || true; jq -r '.[] | (.id // .memory_id // empty) | tostring'; } \
+      | awk '!seen[$0]++' | tail -n 500 >"$file.tmp.$$") && mv "$file.tmp.$$" "$file" || { rm -f "$file.tmp.$$"; return 1; }
+  find "$dir" -type f -mtime +7 -delete 2>/dev/null || true
+}
+
+# The context lost the injected text at compaction: forget the record.
+_memories_reset_injected() {
+  [ -n "$1" ] && rm -f "$(_memories_injected_file "$1")"
+  return 0
+}
