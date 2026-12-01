@@ -30,7 +30,7 @@ def delete_by_source(ctx, pattern, yes):
     data = ctx.client.delete_by_source(pattern)
 
     def human(d):
-        deleted = d.get("deleted", 0)
+        deleted = d.get("deleted_count", 0)
         click.secho(f"Deleted {deleted} memories matching '{pattern}'", fg="yellow")
 
     ctx.fmt.echo(data, human)
@@ -55,7 +55,7 @@ def delete_by_prefix(ctx, prefix, yes):
     data = ctx.client.delete_by_prefix(prefix)
 
     def human(d):
-        deleted = d.get("deleted", 0)
+        deleted = d.get("deleted_count", 0)
         click.secho(f"Deleted {deleted} memories with prefix '{prefix}'", fg="yellow")
 
     ctx.fmt.echo(data, human)

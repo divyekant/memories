@@ -13,6 +13,25 @@ class CliAuthError(Exception):
     """Authentication failed (401/403)."""
 
 
+class CliRequestError(Exception):
+    """The server refused the request (4xx)."""
+
+    def __init__(self, status: int, detail):
+        super().__init__(f"HTTP {status}: {detail}")
+        self.status = status
+        self.detail = detail
+
+
+def _auth_error(status: int) -> CliAuthError:
+    if status == 401:
+        return CliAuthError(
+            "The server refused the API key (HTTP 401). Check MEMORIES_API_KEY "
+            "with 'memories config show'. After a key rotation, put the new key "
+            "in ~/.config/memories/env and in the MCP settings.")
+    return CliAuthError(
+        "The API key has no permission for this request (HTTP 403).")
+
+
 class CliNotFoundError(Exception):
     """Resource not found (404)."""
 
@@ -42,7 +61,7 @@ class MemoriesClient:
             raise CliConnectionError(f"Request timed out: {exc}") from exc
 
         if resp.status_code in (401, 403):
-            raise CliAuthError(f"Authentication failed: {resp.status_code}")
+            raise _auth_error(resp.status_code)
         if resp.status_code == 404:
             raise CliNotFoundError(f"Not found: {path}")
         if resp.status_code >= 500:
@@ -50,7 +69,12 @@ class MemoriesClient:
         if resp.status_code == 422:
             detail = resp.json().get("detail", resp.text)
             raise ValueError(f"Validation error: {detail}")
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            try:
+                detail = resp.json().get("detail", resp.text)
+            except ValueError:
+                detail = resp.text
+            raise CliRequestError(resp.status_code, detail)
         if resp.status_code == 204:
             return {}
         return resp.json()
@@ -195,9 +219,9 @@ class MemoriesClient:
         return self._request("POST", "/memory/is-novel",
                              json={"text": text, "threshold": threshold})
 
-    def supersede(self, old_id: str, text: str, source: str = "cli"):
+    def supersede(self, old_id: int, text: str, source: str = "cli"):
         return self._request("POST", "/memory/supersede",
-                             json={"old_id": old_id, "text": text, "source": source})
+                             json={"old_id": old_id, "new_text": text, "source": source})
 
     # --- List / Count / Folders ---
 
@@ -219,7 +243,7 @@ class MemoriesClient:
 
     def rename_folder(self, old: str, new: str):
         return self._request("POST", "/folders/rename",
-                             json={"old_prefix": old, "new_prefix": new})
+                             json={"old_name": old, "new_name": new})
 
     # --- Maintenance ---
 
@@ -227,11 +251,13 @@ class MemoriesClient:
         return self._request("POST", "/memory/deduplicate",
                              json={"threshold": threshold, "dry_run": dry_run})
 
-    def consolidate(self):
-        return self._request("POST", "/maintenance/consolidate")
+    def consolidate(self, dry_run: bool = True):
+        return self._request("POST", "/maintenance/consolidate",
+                             params={"dry_run": str(dry_run).lower()})
 
-    def prune(self):
-        return self._request("POST", "/maintenance/prune")
+    def prune(self, dry_run: bool = True):
+        return self._request("POST", "/maintenance/prune",
+                             params={"dry_run": str(dry_run).lower()})
 
     def reload_embedder(self):
         return self._request("POST", "/maintenance/embedder/reload")
@@ -248,10 +274,8 @@ class MemoriesClient:
         return self._request("GET", "/backups")
 
     def backup_create(self, prefix: str | None = None):
-        body = {}
-        if prefix is not None:
-            body["prefix"] = prefix
-        return self._request("POST", "/backup", json=body)
+        params = {"prefix": prefix} if prefix is not None else {}
+        return self._request("POST", "/backup", params=params)
 
     def backup_restore(self, name: str):
         return self._request("POST", "/restore", json={"backup_name": name})
@@ -265,17 +289,17 @@ class MemoriesClient:
         return self._request("POST", "/sync/upload")
 
     def sync_download(self, backup_name: str | None = None, confirm: bool = False):
-        body: dict = {"confirm": confirm}
+        params: dict = {"confirm": str(confirm).lower()}
         if backup_name is not None:
-            body["backup_name"] = backup_name
-        return self._request("POST", "/sync/download", json=body)
+            params["backup_name"] = backup_name
+        return self._request("POST", "/sync/download", params=params)
 
     def sync_snapshots(self):
         return self._request("GET", "/sync/snapshots")
 
     def sync_restore(self, name: str, confirm: bool = False):
         return self._request("POST", f"/sync/restore/{name}",
-                             json={"confirm": confirm})
+                             params={"confirm": str(confirm).lower()})
 
     # --- Extract ---
 
@@ -317,7 +341,7 @@ class MemoriesClient:
             params["until"] = until
         with self._client.stream("GET", "/export", params=params) as resp:
             if resp.status_code in (401, 403):
-                raise CliAuthError(f"Authentication failed: {resp.status_code}")
+                raise _auth_error(resp.status_code)
             if resp.status_code >= 500:
                 raise CliServerError(f"Server error {resp.status_code}")
             resp.raise_for_status()

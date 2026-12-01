@@ -147,12 +147,14 @@ class TestAdd:
     def test_add_text(self):
         def handler(request: httpx.Request):
             body = json.loads(request.content)
-            return httpx.Response(200, json={"id": "42", "text": body["text"]})
+            return httpx.Response(200, json={
+                "success": True, "id": 42, "message": "Memory added successfully",
+            })
 
         result = _invoke(["add", "-s", "test/", "remember this"], handler)
         assert result.exit_code == 0
         data = json.loads(result.output)
-        assert data["data"]["id"] == "42"
+        assert data["data"]["id"] == 42
 
     def test_add_from_stdin(self):
         captured = {}
@@ -247,7 +249,9 @@ class TestDelete:
     def test_delete_memory(self):
         def handler(request: httpx.Request):
             if request.method == "DELETE":
-                return httpx.Response(204)
+                return httpx.Response(200, json={
+                    "success": True, "deleted_id": 7, "deleted_text": "t",
+                })
             return httpx.Response(200, json={})
 
         result = _invoke(["delete", "7"], handler)
@@ -289,9 +293,8 @@ class TestCount:
 class TestUpsert:
     def test_upsert_creates(self):
         def handler(request: httpx.Request):
-            body = json.loads(request.content)
             return httpx.Response(200, json={
-                "id": "50", "updated": False, "text": body["text"],
+                "success": True, "id": 50, "action": "created",
             })
 
         result = _invoke(
@@ -299,18 +302,20 @@ class TestUpsert:
         )
         assert result.exit_code == 0
         data = json.loads(result.output)
-        assert data["data"]["id"] == "50"
+        assert data["data"]["id"] == 50
 
     def test_upsert_updates(self):
         def handler(request: httpx.Request):
-            return httpx.Response(200, json={"id": "50", "updated": True})
+            return httpx.Response(200, json={
+                "success": True, "id": 50, "action": "updated",
+            })
 
         result = _invoke(
             ["upsert", "-s", "test/", "-k", "mykey", "new text"], handler,
         )
         assert result.exit_code == 0
         data = json.loads(result.output)
-        assert data["data"]["updated"] is True
+        assert data["data"]["action"] == "updated"
 
 
 # ---------------------------------------------------------------------------

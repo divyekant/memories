@@ -86,39 +86,47 @@ def admin_deduplicate(ctx, threshold, dry_run):
     data = ctx.client.deduplicate(threshold, dry_run)
 
     def human(d):
-        count = d.get("duplicates", d.get("count", 0))
-        if dry_run:
-            click.echo(f"Found {count} duplicates (dry run)")
+        if d.get("dry_run", dry_run):
+            click.echo(f"Found {d.get('duplicate_pairs', 0)} duplicate pairs (dry run)")
         else:
-            click.secho(f"Removed {count} duplicates", fg="yellow")
+            click.secho(f"Removed {d.get('removed', 0)} duplicates", fg="yellow")
 
     ctx.fmt.echo(data, human)
 
 
 @admin.command("consolidate")
+@click.option("--dry-run/--execute", default=True,
+              help="Preview clusters or merge them")
 @pass_ctx
 @handle_errors
-def admin_consolidate(ctx):
-    """Consolidate memory storage."""
-    data = ctx.client.consolidate()
+def admin_consolidate(ctx, dry_run):
+    """Merge clusters of similar memories (needs an extract provider)."""
+    data = ctx.client.consolidate(dry_run)
 
     def human(d):
-        message = d.get("message", d.get("status", "Consolidation complete"))
-        click.echo(message)
+        found = d.get("clusters_found", 0)
+        if d.get("dry_run", dry_run):
+            click.echo(f"Found {found} clusters (dry run)")
+        else:
+            click.secho(f"Consolidated {found} clusters", fg="yellow")
 
     ctx.fmt.echo(data, human)
 
 
 @admin.command("prune")
+@click.option("--dry-run/--execute", default=True,
+              help="Preview prune candidates or prune them")
 @pass_ctx
 @handle_errors
-def admin_prune(ctx):
-    """Prune stale or orphaned data."""
-    data = ctx.client.prune()
+def admin_prune(ctx, dry_run):
+    """Prune stale memories."""
+    data = ctx.client.prune(dry_run)
 
     def human(d):
-        pruned = d.get("pruned", d.get("count", 0))
-        click.secho(f"Pruned {pruned} entries", fg="yellow")
+        if d.get("dry_run", dry_run):
+            click.echo(f"Found {d.get('candidates', 0)} prune candidates (dry run)")
+        else:
+            click.secho(f"Pruned {d.get('pruned', 0)} memories", fg="yellow")
 
     ctx.fmt.echo(data, human)
 
@@ -154,7 +162,9 @@ def admin_reload_embedder(ctx):
     data = ctx.client.reload_embedder()
 
     def human(d):
-        status = d.get("status", d.get("message", "Embedder reloaded"))
-        click.echo(f"Reload: {status}")
+        if d.get("reloaded"):
+            click.echo(f"Reloaded embedder: {d.get('model', '?')} ({d.get('dimension', '?')} dimensions)")
+        else:
+            click.echo(f"Reload: {d}")
 
     ctx.fmt.echo(data, human)

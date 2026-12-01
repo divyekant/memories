@@ -432,9 +432,27 @@ test_cli_output.py::TestOutputFormatter::test_echo_error_pretty_mode	client			te
 test_cli_sync_commands.py::TestSyncStatus::test_status	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_sync_commands.py::TestSyncUpload::test_upload	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_sync_commands.py::TestSyncSnapshots::test_snapshots	client			tests a client with a fake server; parity/clients.py runs the client live
-test_cli_sync_commands.py::TestSyncSnapshots::test_snapshots_empty	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_sync_commands.py::TestSyncDownload::test_download_with_confirm	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_sync_commands.py::TestSyncRestore::test_restore	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_delete_by_source_reports_deleted_count	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_delete_by_prefix_reports_deleted_count	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_backup_create_reports_path_and_sends_prefix_as_query	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_backup_list_shows_created_time	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_backup_restore_reports_total	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_prune_dry_run_by_default_reports_candidates	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_prune_execute_sends_dry_run_false_and_reports_pruned	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_consolidate_reports_clusters_and_honours_execute	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_deduplicate_reports_pairs_and_removed	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_upsert_reports_action	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_batch_delete_reports_deleted_count	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_batch_upsert_reports_created_and_updated	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_supersede_and_rename_folder_send_v6_fields	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_sync_says_the_server_has_no_cloud_sync	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_sync_status_says_the_server_has_no_cloud_sync	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_sync_download_sends_confirm_as_query	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_401_gives_a_clear_message	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_config_show_masks_the_key_in_json	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_write_config_is_owner_only	client			tests a client with a fake server; parity/clients.py runs the client live
 test_client_sdk.py::TestLinkMethods::test_add_link	client			tests a client with a fake server; parity/clients.py runs the client live
 test_client_sdk.py::TestLinkMethods::test_get_links	client			tests a client with a fake server; parity/clients.py runs the client live
 test_client_sdk.py::TestLinkMethods::test_remove_link	client			tests a client with a fake server; parity/clients.py runs the client live
@@ -870,6 +888,7 @@ test_installer.py::test_opencode_uninstall_removes_only_memories_entries	client	
 test_installer.py::test_opencode_uninstall_preserves_unmarked_local_memories_mcp_config	client			tests a client with a fake server; parity/clients.py runs the client live
 test_installer.py::test_opencode_uninstall_preserves_custom_memories_mcp_config	client			tests a client with a fake server; parity/clients.py runs the client live
 test_installer.py::test_opencode_uninstall_removes_stale_memories_plugin_paths	client			tests a client with a fake server; parity/clients.py runs the client live
+test_installer.py::test_claude_install_writes_key_files_owner_only_with_safe_quoting	client			tests a client with a fake server; parity/clients.py runs the client live
 test_key_store.py::TestPrincipalIdMigration::test_backfills_existing_rows_from_pre_feature_schema	internals			calls Python code with no HTTP request: key_store.py
 test_key_store.py::TestPrincipalIdMigration::test_invalid_legacy_display_name_backfills_to_null	internals			calls Python code with no HTTP request: key_store.py
 test_key_store.py::TestPrincipalIdMigration::test_startup_normalizes_invalid_backfill_but_preserves_valid_principal	internals			calls Python code with no HTTP request: key_store.py
