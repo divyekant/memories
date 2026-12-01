@@ -653,3 +653,36 @@ def test_opencode_uninstall_removes_stale_memories_plugin_paths(tmp_path: Path) 
         "plugin": ["/tmp/other-plugin.js", "/tmp/memories-but-not-opencode.js"],
         "theme": "system",
     }
+
+
+def test_claude_install_writes_key_files_owner_only_with_safe_quoting(tmp_path: Path) -> None:
+    import stat
+
+    install_script = _prepare_installer_fixture(tmp_path)
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    settings = home / ".claude" / "settings.json"
+    settings.write_text("{}")
+    settings.chmod(0o644)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_fake_curl(bin_dir)
+    key = 'k$HOME"x\\y`z'
+
+    result = _run_installer(
+        home,
+        "--claude",
+        install_script=install_script,
+        input_text="4\n",
+        extra_env={"PATH": f"{bin_dir}:{os.environ.get('PATH', '')}", "MEMORIES_API_KEY": key},
+    )
+
+    assert result.returncode == 0, result.stderr
+    env_file = home / ".config" / "memories" / "env"
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(settings.stat().st_mode) == 0o600
+    sourced = subprocess.run(
+        ["bash", "-c", '. "$1" && printf %s "$MEMORIES_API_KEY"', "x", str(env_file)],
+        env={"PATH": os.environ["PATH"]}, text=True, capture_output=True, check=True,
+    )
+    assert sourced.stdout == key

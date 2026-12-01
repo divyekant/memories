@@ -1,7 +1,9 @@
 # Release process: PR-per-item into develop, joint releases to main
 
 Date: 2026-06-10
-Status: adopted
+Status: superseded (2026-12-01)
+
+> **Superseded.** Since the v6 work, each PR goes into `main`. The `develop` branch stopped at v5.16.2. Do not open a PR into `develop`. Release steps: `docs/rust-rewrite/cutover-runbook.md` (each `memories-mcp` release also changes the pin `MEMORIES_MCP_V` in `claude-cloud-setup/build.sh`). The text below is the record of the 2026-06-10 decision.
 
 ## Decision
 

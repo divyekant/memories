@@ -9,6 +9,13 @@ from cli.config import resolve_config, write_config
 VALID_KEYS = {"url", "api_key", "default_source"}
 
 
+def mask_key(value):
+    """Show only the start of a key. A short key shows nothing."""
+    if not value:
+        return value
+    return value[:8] + "****" if len(value) > 16 else "****"
+
+
 @app.group("config")
 def config_group():
     """Manage CLI configuration."""
@@ -21,13 +28,12 @@ def config_group():
 def config_show(ctx):
     """Display resolved configuration with source attribution."""
     cfg = resolve_config()  # get fresh resolution
+    cfg["api_key"] = mask_key(cfg["api_key"])
 
     def human(d):
         for key in ["url", "api_key"]:
-            value = d.get(key, "not set")
+            value = d.get(key) or "not set"
             source = d.get("_sources", {}).get(key, "?")
-            if key == "api_key" and value and value != "not set":
-                value = value[:8] + "****"
             click.echo(f"{key:>15}: {value}  (from {source})")
 
     ctx.fmt.echo(cfg, human_fn=human)
@@ -45,7 +51,8 @@ def config_set(ctx, key, value):
             f"Invalid key '{key}'. Valid keys: {', '.join(sorted(VALID_KEYS))}"
         )
     path = write_config(**{key: value})
-    data = {"key": key, "value": value, "file": str(path)}
+    shown = mask_key(value) if key == "api_key" else value
+    data = {"key": key, "value": shown, "file": str(path)}
     ctx.fmt.echo(
         data,
         human_fn=lambda d: click.echo(f"Set {d['key']} in {d['file']}"),

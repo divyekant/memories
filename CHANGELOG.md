@@ -51,6 +51,31 @@
 
 - The image sets `ORT_DISABLE_TELEMETRY=1`. This is a second guard next to the explicit telemetry disable in the server code.
 
+### Fixed (CLI)
+
+- The CLI reads the v6 reply fields. `delete-by`, `batch delete` and `batch upsert` show the real counts. `backup create` shows the backup path and sends `--prefix` as the query parameter. `backup list` shows the backup time, and `backup restore` shows the total of memories. `upsert` shows "Updated" for an update. `admin deduplicate` shows the pairs found and the removed count.
+- `admin prune` and `admin consolidate` have `--dry-run/--execute` (default `--dry-run`). Before this change, they always ran a dry run and showed "Pruned 0 entries" or "Consolidation complete".
+- The SDK calls `supersede` and `rename_folder` send `new_text`, `old_name` and `new_name`. Before this change, the server answered 422.
+- The v6 server has no Cloud Sync. The `sync` commands now say so, and send `--confirm` as the query parameter.
+- HTTP 401 gives a clear message: the server refused the API key, and where to put a rotated key. Other 4xx replies show the server `detail`.
+- The CLI tests use the reply shapes of the v6 server.
+
+### Security (client files)
+
+- The installers (`memories-mcp init` and `integrations/claude-code/install.sh`) write `~/.config/memories/env`, `~/.claude/settings.json`, the Cursor `mcp.json` and the other JSON files with mode 0600. They also set 0600 on a file that exists. `memories config set` writes `config.json` with mode 0600.
+- The env file uses single quotes, so a key with `$`, `"`, `\` or a backtick stays literal for bash and for `docker compose --env-file`. The installers refuse a value with a single quote or a line break. An env file from an earlier version keeps its double quotes until you edit it.
+- `memories config show` and `memories config set api_key` show only the first 8 characters of the key, also in JSON output and in a pipe.
+
+### Documentation
+
+- `README.md` and `GETTING_STARTED.md` no longer tell you to set `PROJECT_PROMOTION_MODE=shadow`. The v6 server stops at start with `shadow` or `auto`.
+- The Cloud Sync pages say that the v6 server has no Cloud Sync (`README.md`, `docs/cloud-sync.md`, `docs/api.md`, `docs/api-coverage.md`, `docs/architecture.md`).
+- `docs/api.md` has an index of all 97 served routes. The OpenAPI file is at `/openapi.json` (there is no `/docs` page), and the audit route is `GET /audit` (not `/audit/log`).
+- `docs/rust-rewrite/search-routes.md` says that search uses the feedback scores, writes the usage rows and keeps the link graph.
+- `docs/rust-rewrite/configuration.md` and `config.rs` list `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `METRICS_HISTORY_INTERVAL_SEC`, `METRICS_HISTORY_DAYS`, `MEMORIES_KEYWORD_REFRESH_CHECK_SEC` and `MEMORIES_KEYWORD_REFRESH_MIN_GAP_SEC`.
+- The release-process decision of 2026-06-10 is marked superseded: a PR goes into `main`, not into `develop`.
+- The release steps (`docs/rust-rewrite/cutover-runbook.md`) have a new step: each `memories-mcp` release changes the pin `MEMORIES_MCP_V` in `claude-cloud-setup/build.sh`. The cloud setup no longer runs an unpinned `npx memories-mcp`.
+
 ## [6.0.0] - 2026-11-24
 
 Memories 6.0.0 replaces the Python server with a Rust server that has the

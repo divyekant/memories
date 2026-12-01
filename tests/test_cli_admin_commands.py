@@ -30,7 +30,7 @@ class TestAdminStats:
     def test_stats(self):
         def handler(request: httpx.Request):
             return httpx.Response(200, json={
-                "total_memories": 42, "total_sources": 5,
+                "total_memories": 42, "dimension": 384, "model": "all-MiniLM-L6-v2",
             })
 
         result = _invoke(["admin", "stats"], handler)
@@ -44,15 +44,15 @@ class TestAdminHealth:
     def test_health(self):
         def handler(request: httpx.Request):
             return httpx.Response(200, json={
-                "status": "healthy", "version": "1.5.0",
+                "status": "ok", "service": "memories", "version": "6.0.0",
                 "total_memories": 100,
             })
 
         result = _invoke(["admin", "health"], handler)
         assert result.exit_code == 0
         data = json.loads(result.output)
-        assert data["data"]["status"] == "healthy"
-        assert data["data"]["version"] == "1.5.0"
+        assert data["data"]["status"] == "ok"
+        assert data["data"]["version"] == "6.0.0"
 
     def test_health_connection_error(self):
         def handler(request: httpx.Request):
@@ -68,20 +68,24 @@ class TestAdminDeduplicate:
 
         def handler(request: httpx.Request):
             captured["body"] = json.loads(request.content)
-            return httpx.Response(200, json={"duplicates": 7})
+            return httpx.Response(200, json={
+                "dry_run": True, "duplicate_pairs": 7, "pairs": [], "would_remove": 7,
+            })
 
         result = _invoke(["admin", "deduplicate"], handler)
         assert result.exit_code == 0
         assert captured["body"]["dry_run"] is True
         data = json.loads(result.output)
-        assert data["data"]["duplicates"] == 7
+        assert data["data"]["duplicate_pairs"] == 7
 
     def test_deduplicate_execute(self):
         captured = {}
 
         def handler(request: httpx.Request):
             captured["body"] = json.loads(request.content)
-            return httpx.Response(200, json={"duplicates": 3})
+            return httpx.Response(200, json={
+                "dry_run": False, "duplicate_pairs": 3, "pairs": [], "removed": 3,
+            })
 
         result = _invoke(["admin", "deduplicate", "--execute"], handler)
         assert result.exit_code == 0
@@ -92,7 +96,9 @@ class TestAdminDeduplicate:
 
         def handler(request: httpx.Request):
             captured["body"] = json.loads(request.content)
-            return httpx.Response(200, json={"duplicates": 0})
+            return httpx.Response(200, json={
+                "dry_run": True, "duplicate_pairs": 0, "pairs": [], "would_remove": 0,
+            })
 
         result = _invoke(
             ["admin", "deduplicate", "--threshold", "0.80"], handler,
@@ -107,7 +113,9 @@ class TestAdminUsage:
 
         def handler(request: httpx.Request):
             captured["url"] = str(request.url)
-            return httpx.Response(200, json={"requests": 150, "period": "7d"})
+            return httpx.Response(200, json={
+                "enabled": True, "period": "7d", "operations": {}, "extraction": {},
+            })
 
         result = _invoke(["admin", "usage"], handler)
         assert result.exit_code == 0
@@ -117,20 +125,24 @@ class TestAdminUsage:
 class TestAdminConsolidate:
     def test_consolidate(self):
         def handler(request: httpx.Request):
-            return httpx.Response(200, json={"message": "Consolidation complete"})
+            return httpx.Response(200, json={
+                "clusters_found": 0, "dry_run": True, "results": [],
+            })
 
         result = _invoke(["admin", "consolidate"], handler)
         assert result.exit_code == 0
         data = json.loads(result.output)
-        assert data["data"]["message"] == "Consolidation complete"
+        assert data["data"]["clusters_found"] == 0
 
 
 class TestAdminPrune:
     def test_prune(self):
         def handler(request: httpx.Request):
-            return httpx.Response(200, json={"pruned": 12})
+            return httpx.Response(200, json={
+                "candidates": 12, "pruned": 12, "dry_run": False,
+            })
 
-        result = _invoke(["admin", "prune"], handler)
+        result = _invoke(["admin", "prune", "--execute"], handler)
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["data"]["pruned"] == 12
@@ -139,9 +151,11 @@ class TestAdminPrune:
 class TestAdminReloadEmbedder:
     def test_reload_embedder(self):
         def handler(request: httpx.Request):
-            return httpx.Response(200, json={"status": "reloaded"})
+            return httpx.Response(200, json={
+                "success": True, "reloaded": True, "model": "all-MiniLM-L6-v2", "dimension": 384,
+            })
 
         result = _invoke(["admin", "reload-embedder"], handler)
         assert result.exit_code == 0
         data = json.loads(result.output)
-        assert data["data"]["status"] == "reloaded"
+        assert data["data"]["reloaded"] is True
