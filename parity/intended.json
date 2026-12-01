@@ -339,5 +339,688 @@
       }
     },
     "reason": "Python splits keyword tokens on white space only: the stored token is \"61734.\", and the query \"61734\" has no keyword match. Rust strips punctuation at both ends of each token (finding 15, docs/decisions/2026-12-01-keyword-token-punctuation.md)."
+  },
+  {
+    "case": "p22-search-ro-scope",
+    "route": "POST /search",
+    "python": {
+      "status": 200
+    },
+    "rust": {
+      "status": 200,
+      "body": {
+        "count": 5,
+        "query": "How is the fleet-api rate limit configured?",
+        "results": [
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 10,
+            "last_reinforced_at": "<volatile:str>",
+            "relative_score": 1.0,
+            "similarity": 0.573962,
+            "source": "claude-code/voltis/config/vehicle-telemetry",
+            "text": "Rate limit for vehicle-telemetry: 50 requests/minute. Configured in scripts/vehicle_telemetry.sh. Burst allowed up to 100.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 194,
+            "last_reinforced_at": "<volatile:str>",
+            "relative_score": 0.8522,
+            "similarity": 0.48914,
+            "source": "claude-code/voltis/meetings",
+            "text": "Sprint retro 2025-04-07: fleet-api team. Good: deployment speed improved. Improve: code review turnaround.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 172,
+            "last_reinforced_at": "<volatile:str>",
+            "relative_score": 0.7861,
+            "similarity": 0.451199,
+            "source": "claude-code/voltis/process/fleet-api",
+            "text": "Code review for fleet-api: 2 approvals required. Maria Santos is mandatory reviewer for schema changes.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 102,
+            "links": [
+              {
+                "created_at": "<volatile:str>",
+                "to_id": 120,
+                "type": "related_to"
+              }
+            ],
+            "relative_score": 0.7368,
+            "similarity": 0.422892,
+            "source": "claude-code/voltis/arch/route-optimizer",
+            "text": "route-optimizer API contract: AsyncAPI spec at docs/api/route-optimizer.yaml. Breaking changes require ADR.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 36,
+            "last_reinforced_at": "<volatile:str>",
+            "relative_score": 0.697,
+            "similarity": 0.400078,
+            "source": "claude-code/voltis/team",
+            "text": "Marcus Lee (platform lead) is the primary owner of fleet-api. Slack: @marcus.lee. Timezone: US Pacific.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          }
+        ]
+      }
+    },
+    "reason": "A read-only key with no source_prefix: Python cut the top k over all sources, then removed the records of other sources. Rust puts the key prefixes into the engine scope before the cut (finding 9)."
+  },
+  {
+    "case": "p22-batch-ro",
+    "route": "POST /search/batch",
+    "python": {
+      "status": 200
+    },
+    "rust": {
+      "status": 200,
+      "body": {
+        "count": 1,
+        "results": [
+          {
+            "count": 3,
+            "query": "How is the fleet-api rate limit configured?",
+            "results": [
+              {
+                "confidence": 1.0,
+                "created_at": "<volatile:str>",
+                "id": 10,
+                "last_reinforced_at": "<volatile:str>",
+                "relative_score": 1.0,
+                "similarity": 0.573962,
+                "source": "claude-code/voltis/config/vehicle-telemetry",
+                "text": "Rate limit for vehicle-telemetry: 50 requests/minute. Configured in scripts/vehicle_telemetry.sh. Burst allowed up to 100.",
+                "timestamp": "<volatile:str>",
+                "updated_at": "<volatile:str>"
+              },
+              {
+                "confidence": 1.0,
+                "created_at": "<volatile:str>",
+                "id": 194,
+                "last_reinforced_at": "<volatile:str>",
+                "relative_score": 0.8522,
+                "similarity": 0.48914,
+                "source": "claude-code/voltis/meetings",
+                "text": "Sprint retro 2025-04-07: fleet-api team. Good: deployment speed improved. Improve: code review turnaround.",
+                "timestamp": "<volatile:str>",
+                "updated_at": "<volatile:str>"
+              },
+              {
+                "confidence": 1.0,
+                "created_at": "<volatile:str>",
+                "id": 172,
+                "last_reinforced_at": "<volatile:str>",
+                "relative_score": 0.7861,
+                "similarity": 0.451199,
+                "source": "claude-code/voltis/process/fleet-api",
+                "text": "Code review for fleet-api: 2 approvals required. Maria Santos is mandatory reviewer for schema changes.",
+                "timestamp": "<volatile:str>",
+                "updated_at": "<volatile:str>"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "reason": "As p22-search-ro-scope, for each item of a batch (finding 9)."
+  },
+  {
+    "case": "p22-is-novel-ro",
+    "route": "POST /memory/is-novel",
+    "python": {
+      "status": 200
+    },
+    "rust": {
+      "status": 200,
+      "body": {
+        "is_novel": true,
+        "most_similar": {
+          "confidence": 1.0,
+          "created_at": "<volatile:str>",
+          "id": 71,
+          "last_reinforced_at": "<volatile:str>",
+          "similarity": 0.256913,
+          "source": "claude-code/voltis/incidents/analytics-pipeline",
+          "text": "Postmortem 2025-04-04: analytics-pipeline outage lasted 25 minutes. Impact: 806 requests failed. Action items: add Jaeger monitoring, improve analytics-pipeline alerting.",
+          "timestamp": "<volatile:str>",
+          "updated_at": "<volatile:str>"
+        },
+        "threshold": 0.88
+      }
+    },
+    "reason": "Python compared the text with all sources and showed a record that the key cannot read. Rust compares it only with the sources of the key (finding 9)."
+  },
+  {
+    "case": "list-pinned",
+    "route": "GET /memories",
+    "python": {
+      "status": 200
+    },
+    "rust": {
+      "status": 200,
+      "body": {
+        "limit": 50,
+        "memories": [
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 3,
+            "pinned": true,
+            "source": "learning/voltis/config/geofence-engine",
+            "text": "geofence-engine Stripe connection string stored in Vault at secret/geofence-engine/stripe. Pool max 50, idle timeout 30s.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 52,
+            "pinned": true,
+            "source": "claude-code/voltis/team",
+            "text": "Lily Zhang wrote the fleet-api design doc (ADR-020). Key decision: chose Terraform over Istio.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 87,
+            "links": [
+              {
+                "created_at": "<volatile:str>",
+                "to_id": 76,
+                "type": "related_to"
+              }
+            ],
+            "pinned": true,
+            "source": "claude-code/voltis/arch/trip-recorder",
+            "text": "ADR-020: trip-recorder uses dbt for data storage. Considered Kubernetes but rejected due to vendor lock-in.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 98,
+            "pinned": true,
+            "source": "learning/voltis/arch/trip-recorder",
+            "text": "trip-recorder communicates with vehicle-telemetry via REST. Protocol buffers in proto/trip_recorder.proto.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 141,
+            "links": [
+              {
+                "created_at": "<volatile:str>",
+                "to_id": 176,
+                "type": "related_to"
+              }
+            ],
+            "pinned": true,
+            "source": "codex/voltis/vendors",
+            "text": "Cloudflare outage on 2025-08-20 affected CDN/DNS. Duration: 87 minutes. Workaround: manual process.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 145,
+            "pinned": true,
+            "source": "eval/graph/synth/vendors",
+            "text": "MongoDB Atlas integration: used by charging-manager for document DB. SDK version 2.3.8. Last updated 2025-08.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 211,
+            "pinned": true,
+            "source": "eval/graph/synth/meetings",
+            "text": "Standup 2025-03-11: Priya Sharma working on analytics-pipeline test coverage. Blocker: waiting on Yuki Tanaka for test data.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 231,
+            "pinned": true,
+            "source": "learning/voltis/meetings",
+            "text": "Architecture review 2025-10-08: discussed notification-hub scaling. Omar Hassan proposed caching layer. Decision: try in staging first.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          }
+        ],
+        "offset": 0,
+        "total": 8
+      }
+    },
+    "reason": "Python read one page, then removed the records with another pinned value, and gave the scope total. Rust puts pinned in the Qdrant filter and gives the count of the pinned records (finding 43)."
+  },
+  {
+    "case": "list-ro-scope",
+    "route": "GET /memories",
+    "python": {
+      "status": 200
+    },
+    "rust": {
+      "status": 200,
+      "body": {
+        "limit": 30,
+        "memories": [
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 7,
+            "source": "claude-code/voltis/config/geofence-engine",
+            "text": "Environment variable GEOFENCE_ENGINE_PORT=9133 controls the geofence-engine listener. Documented in scripts/geofence_engine.sh.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 10,
+            "last_reinforced_at": "<volatile:str>",
+            "source": "claude-code/voltis/config/vehicle-telemetry",
+            "text": "Rate limit for vehicle-telemetry: 50 requests/minute. Configured in scripts/vehicle_telemetry.sh. Burst allowed up to 100.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 24,
+            "links": [
+              {
+                "created_at": "<volatile:str>",
+                "to_id": 32,
+                "type": "related_to"
+              }
+            ],
+            "source": "claude-code/voltis/config/trip-recorder",
+            "text": "trip-recorder uses EMQX with pool size 100. Config in src/services/trip_recorder/config.ts. Health check interval 10s.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 30,
+            "links": [
+              {
+                "created_at": "<volatile:str>",
+                "to_id": 33,
+                "type": "blocked_by"
+              }
+            ],
+            "source": "claude-code/voltis/config/fuel-card-integrator",
+            "text": "fuel-card-integrator uses ArgoCD with pool size 5. Config in docker/fuel_card_integrator.Dockerfile. Health check interval 10s.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 36,
+            "source": "claude-code/voltis/team",
+            "text": "Marcus Lee (platform lead) is the primary owner of fleet-api. Slack: @marcus.lee. Timezone: US Pacific.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 37,
+            "source": "claude-code/voltis/team",
+            "text": "For billing-engine escalations, contact Priya Sharma (@priya.sharma). Backup: James Park.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 49,
+            "source": "claude-code/voltis/team",
+            "text": "David Kim leads the Tuesday architecture review. Focus areas: BigQuery performance and compliance-reporter reliability.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 52,
+            "pinned": true,
+            "source": "claude-code/voltis/team",
+            "text": "Lily Zhang wrote the fleet-api design doc (ADR-020). Key decision: chose Terraform over Istio.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 57,
+            "source": "claude-code/voltis/team",
+            "text": "Priya Sharma specializes in Prometheus. Joined the team in 2020. Previously at Lyft.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 59,
+            "links": [
+              {
+                "created_at": "<volatile:str>",
+                "to_id": 51,
+                "type": "related_to"
+              }
+            ],
+            "source": "claude-code/voltis/team",
+            "text": "Lisa Chen specializes in REST. Joined the team in 2025. Previously at Uber.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 68,
+            "source": "claude-code/voltis/incidents/route-optimizer",
+            "text": "Incident P2-813 (2025-07-06): route-optimizer error rate spiked to 578% of baseline. Root cause: SendGrid OOM. Fixed by Lisa Chen.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 71,
+            "source": "claude-code/voltis/incidents/analytics-pipeline",
+            "text": "Postmortem 2025-04-04: analytics-pipeline outage lasted 25 minutes. Impact: 806 requests failed. Action items: add Jaeger monitoring, improve analytics-pipeline alerting.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 80,
+            "source": "claude-code/voltis/incidents/compliance-reporter",
+            "text": "Rollback of compliance-reporter deploy 2026-08-20. Error: ERR_241 in React Native integration. Reverted to previous version. Lisa Chen investigating.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 81,
+            "source": "claude-code/voltis/incidents/vehicle-telemetry",
+            "text": "Debugging session with Nina Patel: traced vehicle-telemetry slowness to GraphQL query taking 12s. Solution: added index on status column.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 82,
+            "source": "claude-code/voltis/incidents/geofence-engine",
+            "text": "Bug in geofence-engine: data corruption in geofence-engine from GKE encoding mismatch. Discovered during load test. Fix: fixed race condition.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 85,
+            "source": "claude-code/voltis/arch/billing-engine",
+            "text": "billing-engine communicates with route-optimizer via WebSocket. Protocol buffers in proto/billing_engine.proto.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 87,
+            "links": [
+              {
+                "created_at": "<volatile:str>",
+                "to_id": 76,
+                "type": "related_to"
+              }
+            ],
+            "pinned": true,
+            "source": "claude-code/voltis/arch/trip-recorder",
+            "text": "ADR-020: trip-recorder uses dbt for data storage. Considered Kubernetes but rejected due to vendor lock-in.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 95,
+            "source": "claude-code/voltis/arch/analytics-pipeline",
+            "text": "analytics-pipeline API contract: GraphQL schema spec at docs/api/analytics-pipeline.yaml. Breaking changes require ADR.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 101,
+            "source": "claude-code/voltis/arch/charging-manager",
+            "text": "charging-manager architecture: saga pattern with TaxJar. Internal API on port 8481.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 102,
+            "links": [
+              {
+                "created_at": "<volatile:str>",
+                "to_id": 120,
+                "type": "related_to"
+              }
+            ],
+            "source": "claude-code/voltis/arch/route-optimizer",
+            "text": "route-optimizer API contract: AsyncAPI spec at docs/api/route-optimizer.yaml. Breaking changes require ADR.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 105,
+            "source": "claude-code/voltis/arch/analytics-pipeline",
+            "text": "analytics-pipeline deployment: 9 replicas. Resource limits: 1191m CPU, 403Mi memory. HPA target 51% CPU.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 107,
+            "source": "claude-code/voltis/arch/trip-recorder",
+            "text": "Service boundary: trip-recorder owns the notification domain. No direct DB access from other services.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "archived": true,
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 108,
+            "source": "claude-code/voltis/arch/fleet-api",
+            "text": "fleet-api deployment: 3 replicas. Resource limits: 941m CPU, 951Mi memory. HPA target 50% CPU.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 110,
+            "source": "claude-code/voltis/arch/notification-hub",
+            "text": "notification-hub API contract: OpenAPI 3.1 spec at docs/api/notification-hub.yaml. Breaking changes require ADR.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 113,
+            "source": "claude-code/voltis/arch/admin-dashboard",
+            "text": "admin-dashboard observability: custom p99 latency dashboard in Grafana. Alert: CPU utilization > 458% triggers P2 page.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 118,
+            "source": "claude-code/voltis/arch/analytics-pipeline",
+            "text": "analytics-pipeline observability: custom p99 latency dashboard in Grafana. Alert: memory usage > 493ms triggers P2 page.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 119,
+            "source": "claude-code/voltis/arch/geofence-engine",
+            "text": "geofence-engine data model: normalized relational in React Query. Schema version 23.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 126,
+            "source": "claude-code/voltis/arch/fuel-card-integrator",
+            "text": "fuel-card-integrator data model: key-value in Stripe. Schema version 21.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 128,
+            "source": "claude-code/voltis/arch/fuel-card-integrator",
+            "text": "fuel-card-integrator architecture: request-response with Terraform. Internal API on port 4050.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "id": 132,
+            "source": "claude-code/voltis/vendors",
+            "text": "Evaluating Stripe alternatives. James Park running POC with open-source option. Decision by EOQ.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          }
+        ],
+        "offset": 0,
+        "total": 55
+      }
+    },
+    "reason": "Python read one page of all sources, then removed the records that the key cannot read. Rust puts the key prefixes in the Qdrant filter, so the page is full (finding 9)."
+  },
+  {
+    "case": "memory-get-ro-403",
+    "route": "GET /memory/{memory_id}",
+    "python": {
+      "status": 403
+    },
+    "rust": {
+      "status": 404,
+      "body": {
+        "detail": "Memory ID 240 not found"
+      }
+    },
+    "reason": "A 403 showed that the ID exists. Rust gives the 404 of a missing ID (finding 38)."
+  },
+  {
+    "case": "fields-upsert-get",
+    "route": "GET /memory/{memory_id}",
+    "python": {
+      "status": 200
+    },
+    "rust": {
+      "status": 200,
+      "body": {
+        "archived": false,
+        "confidence": 1.0,
+        "created_at": "<volatile:str>",
+        "entity_key": "ttl",
+        "id": 254,
+        "source": "codex/parity-fields",
+        "text": "Parity: the fields cache TTL is 9 min.",
+        "timestamp": "<volatile:str>",
+        "updated_at": "<volatile:str>"
+      }
+    },
+    "reason": "An upsert on an archived record left it archived in Python. Rust unarchives it, unless a newer record superseded it (finding 33)."
+  },
+  {
+    "case": "fields-supersede-empty",
+    "route": "POST /memory/supersede",
+    "python": {
+      "status": 200
+    },
+    "rust": {
+      "status": 422,
+      "body": {
+        "detail": [
+          {
+            "ctx": {
+              "min_length": 1
+            },
+            "input": "",
+            "loc": [
+              "body",
+              "new_text"
+            ],
+            "msg": "String should have at least 1 character",
+            "type": "string_too_short"
+          }
+        ]
+      }
+    },
+    "reason": "Python accepted an empty new_text and superseded the record with it. Rust requires 1 to 50,000 characters, as the other add routes do (finding 33)."
+  },
+  {
+    "case": "fields-add-rw",
+    "route": "POST /memory/add",
+    "python": {
+      "status": 200
+    },
+    "rust": {
+      "status": 422,
+      "body": {
+        "detail": "metadata field is set by the server: archived"
+      }
+    },
+    "reason": "Python let a read-write key set a server field (archived) in metadata. Rust refuses the server fields for a key that is not admin (finding 33)."
   }
 ]

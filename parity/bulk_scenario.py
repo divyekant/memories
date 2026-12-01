@@ -158,6 +158,26 @@ def _duplicate_cases():
     ]
 
 
+def _server_field_cases():
+    """Finding 33 (2026-12-01): an upsert unarchives its record; a key that is not
+    admin cannot set server fields in metadata; `new_text` of a supersede has 1 to
+    50,000 characters. Python accepted each of them. See parity/intended.json.
+    The two Python-only writes come last, so the IDs stay the same before them."""
+    up = {"text": "Parity: the fields cache TTL is {}.", "source": "codex/parity-fields", "key": "ttl"}
+    return [
+        c("fields-upsert", "POST", "/memory/upsert", json={**up, "text": up["text"].format("5 min")},
+          save={"fields_id": "id"}),
+        c("fields-archive", "PATCH", "/memory/{{fields_id}}", route="PATCH /memory/{memory_id}",
+          json={"archived": True}),
+        c("fields-upsert-again", "POST", "/memory/upsert", json={**up, "text": up["text"].format("9 min")}),
+        c("fields-upsert-get", "GET", "/memory/{{fields_id}}", route="GET /memory/{memory_id}"),
+        c("fields-supersede-empty", "POST", "/memory/supersede", json={"old_id": "{{fields_id}}", "new_text": ""}),
+        c("fields-add-rw", "POST", "/memory/add",
+          json={"text": "Parity: a fact with a server field.", "source": "codex/parity-fields",
+                "metadata": {"archived": True}}, key="rw"),
+    ]
+
+
 def _extract_failure_cases():
     """Finding 4 (2026-11-30): the provider is on a closed port. Python completes the job
     with an error result (rule W7). Rust retries it, then marks it failed. Rust also adds
@@ -206,4 +226,4 @@ def build():
     keys = [x for x in scenario._key_cases() if x["name"] in ("keys-create-ro", "keys-create-rw", "keys-update")]
     return scenario.fill(seed.build() + keys + _error_cases() + _delete_cases() + _duplicate_cases()
                          + _extract_failure_cases() + _dedup_archived_cases()
-                         + _keyword_punctuation_cases())
+                         + _keyword_punctuation_cases() + _server_field_cases())

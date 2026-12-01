@@ -227,8 +227,21 @@ impl Writer {
         skip_snapshot: bool,
         dry_run: bool,
     ) -> Result<Value> {
+        self.delete_by_prefix_where(prefix, skip_snapshot, dry_run, |_| true)
+            .await
+    }
+
+    /// `delete_by_prefix` of the records whose source also passes `keep`
+    /// (the write check of a scoped key).
+    pub async fn delete_by_prefix_where(
+        &self,
+        prefix: &str,
+        skip_snapshot: bool,
+        dry_run: bool,
+        keep: impl Fn(&str) -> bool,
+    ) -> Result<Value> {
         self.delete_matching(
-            |s| under_prefix(s, prefix),
+            |s| under_prefix(s, prefix) && keep(s),
             skip_snapshot,
             dry_run,
             "pre_delete_prefix",

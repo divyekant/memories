@@ -23,6 +23,25 @@
 - A folder name with `&`, `/` or a quote keeps its recall prefix. Before this change, `sed` put `{project}` in place of `&`, and `xargs` stopped the prompt hook at a quote. Bash 5.2 `patsub_replacement` is off in the hooks, so that `${v//\{project\}/...}` keeps `&` too.
 - The hooks remove each slash at the end of `MEMORIES_URL`. Before this change, `http://host/` gave `http://host//search`.
 
+### Security (key scope, findings 9, 38, 39 and 43)
+
+- A scoped key stays in its scope. `POST /memory/is-novel` compares the text only with the sources of the key. A search with a scoped key cuts the top k inside the key scope, so it no longer gives 0 results while a record in scope matches. `POST /memory/delete-by-prefix` and `DELETE /memories?source=` delete only the records that the key can write.
+- `GET /memory/{id}` and `/memory/{id}/links` give 404 for a record that the key cannot read, as for a missing ID. The `/export` header counts only the lines that the key gets. An event with no source goes only to an admin key. `POST /import` refuses a read-only key before the backup.
+- A managed key with the role admin gets search results, list pages and get-batch records. `GET /memories?pinned=` filters in Qdrant, so a page is full; `total` is the count of the matching records.
+- A trailing-slash redirect sends a relative `Location`, not `http://host/...`.
+- Decision: `docs/decisions/2026-12-01-key-scope.md`. The v5 server has the same faults; `parity/intended.json` has the changed replies.
+
+### Fixed (extraction details, finding 41)
+
+- The single-call mode sends all of the messages to the LLM. Before this change, it sent only the first `max_facts * 500` characters.
+- A repeat of `POST /memory/extract` (same key, source, options and messages) gets the first job while that job is queued or running, or for 1 hour after it completed. The reply has `"repeat": true`. A hook resend after a timeout no longer runs a second job.
+- A profile with `enabled: false` completes the job at once with no LLM call (`skipped_reason: "profile_disabled"`).
+- Decision: `docs/decisions/2026-12-01-extract-details.md`.
+
+### Security (server fields, finding 33)
+
+- A key that is not admin cannot set server fields (`archived`, `pinned`, `superseded_by`, `entity_key`, `conflicts_with`, `links`, the authorship fields and others) in the metadata of an add, upsert or supersede: HTTP 422. Import and restore keep these fields. `new_text` of `POST /memory/supersede` has 1 to 50,000 characters. An upsert on an archived record unarchives it, unless a newer record superseded it. Decision: `docs/decisions/2026-12-01-server-fields.md`.
+
 ### Fixed (hooks and MCP server, finding 24)
 
 - Each hook curl call has `--connect-timeout 2`. Before this change, a host that dropped packets made each Stop, PreCompact, SubagentStop and SessionEnd hook wait 30 s, and each prompt wait about 6 s.

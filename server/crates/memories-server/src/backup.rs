@@ -236,14 +236,18 @@ pub async fn export(
     };
     finish(errors, Some(())).map_err(IntoResponse::into_response)?;
     let w = writer(&state)?;
-    let (header, lines) = export_lines(&w, &f).await.map_err(server_error)?;
-    let mut body = header;
+    let (_, lines) = export_lines(&w, &f).await.map_err(server_error)?;
+    // The header counts the lines that the key can read (Python counted all).
+    let lines: Vec<String> = lines
+        .into_iter()
+        .filter(|(source, _)| auth.can_read(source))
+        .map(|(_, line)| line)
+        .collect();
+    let mut body = header_line(&f, lines.len(), &PyDateTime::now_utc().isoformat_utc());
     body.push('\n');
-    for (source, line) in lines {
-        if auth.can_read(&source) {
-            body.push_str(&line);
-            body.push('\n');
-        }
+    for line in lines {
+        body.push_str(&line);
+        body.push('\n');
     }
     Ok(([(header::CONTENT_TYPE, "application/x-ndjson")], body).into_response())
 }
@@ -834,6 +838,13 @@ pub async fn import(
     let source_remap = fields.string("source_remap", false, (0, 200), None);
     let no_backup = fields.boolean("no_backup", Some(false));
     finish(errors, Some(())).map_err(IntoResponse::into_response)?;
+    if auth.role == "read-only" {
+        // Python let a read-only key start the pre-import backup.
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Read-only keys cannot import memories",
+        ));
+    }
     let strategy = strategy.unwrap_or_else(|| "add".into());
     let no_backup = no_backup.unwrap_or(false);
     let trusted = trusted(&auth, &headers);
