@@ -61,8 +61,12 @@ The golden case `prune-dry` (no candidates) stays the same.
 
 ## Open
 
-- Consolidation still deletes the members and merges across sources. It stays
-  off until a later change.
+- Closed by `2026-12-01-maintenance-archive-trail.md` (findings 2 and 21):
+  consolidation archives the members with `superseded_by` and `supersedes`
+  links, and a cluster has one source. Each automatic archive, the prune
+  included, writes one `memory.auto_archived` audit row when `AUDIT_LOG=true`.
+  Scheduled consolidation stays off (`MAINTENANCE_CONSOLIDATION=false`) until
+  dk turns it on.
 - The records that earlier runs deleted are not restored by this change.
 
 ## Test
