@@ -177,6 +177,8 @@ async fn consolidation_finds_clusters_and_replaces_them() {
                 "claude-code/a/ops",
             ),
             ("Bananas are yellow fruit.", "claude-code/a/food"),
+            // Finding 21: a near record of another source is not a member.
+            ("The deploy pipeline runs on GitHub Actions.", "codex/b/ops"),
         ])
         .await;
     let clusters = s.writer.consolidation_clusters("", 90, 1).await.unwrap();
@@ -203,7 +205,7 @@ async fn consolidation_finds_clusters_and_replaces_them() {
         .await
         .unwrap();
     assert_eq!(r["error"], CHANGED);
-    assert_eq!(s.writer.engine.count(), 4);
+    assert_eq!(s.writer.engine.count(), 5);
 
     let texts = vec!["The deploy pipeline runs on GitHub Actions.".to_string()];
     let r = s
@@ -212,11 +214,29 @@ async fn consolidation_finds_clusters_and_replaces_them() {
         .await
         .unwrap();
     let added = r["added_ids"][0].as_i64().unwrap();
-    assert_eq!(s.writer.engine.count(), 2);
+    // Finding 2: the members stay as archived records, linked to the new one.
+    assert_eq!(s.writer.engine.count(), 6);
+    for &i in &ids[..3] {
+        assert_eq!(s.field(i, "archived").await, Some(json!(true)));
+        assert_eq!(s.field(i, "superseded_by").await, Some(json!(added)));
+    }
+    let links = s.field(added, "links").await.unwrap();
+    let linked: HashSet<i64> = links
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["type"] == "supersedes")
+        .map(|l| l["to_id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(linked, ids[..3].iter().copied().collect());
+    assert_eq!(s.field(ids[4], "archived").await, None);
     assert!(
-        ids[..3]
-            .iter()
-            .all(|&i| !s.writer.engine.catalog().contains(i))
+        s.writer
+            .consolidation_clusters("", 90, 1)
+            .await
+            .unwrap()
+            .is_empty(),
+        "archived members are not candidates"
     );
     assert_eq!(s.field(added, "author").await, Some(json!("system")));
     assert_eq!(s.field(added, "category").await, Some(json!("detail")));

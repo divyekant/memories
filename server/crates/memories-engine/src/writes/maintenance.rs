@@ -702,12 +702,15 @@ impl Writer {
                 continue;
             }
             let seed_source = source_of(&seed_rec);
-            let reserved = is_reserved_namespace_source(&seed_source);
+            // One cluster has one source (finding 21). Python v5.19.0 limited
+            // only a reserved source.
+            let one_source =
+                self.consolidation_archive || is_reserved_namespace_source(&seed_source);
             let args = SearchArgs {
                 query: text_of(&seed_rec).unwrap_or_default(),
                 k: CLUSTER_NEIGHBORS,
                 scope: Scope {
-                    source_exact: reserved.then(|| seed_source.clone()),
+                    source_exact: one_source.then(|| seed_source.clone()),
                     source_prefix: (!source_prefix.is_empty()).then(|| source_prefix.to_owned()),
                     ..Scope::default()
                 },
@@ -726,7 +729,7 @@ impl Writer {
                     continue;
                 }
                 let hit_source = member_str(&hit, "source");
-                if reserved {
+                if one_source {
                     if hit_source != seed_source {
                         continue;
                     }
@@ -747,8 +750,12 @@ impl Writer {
     }
 
     /// `replace_consolidation_cluster`: under the write lock, check that no
-    /// member changed, add the new texts, then delete the members. A failed
-    /// check gives `{"error": ...}` and changes nothing.
+    /// member changed, add the new texts, then archive the members. Each
+    /// member gets `superseded_by` (the first new record), and each new
+    /// record has a `supersedes` link to each member (finding 2; Python
+    /// v5.19.0 deleted the members). A journal entry (`merge`) completes the
+    /// archive after a stop. A failed check gives `{"error": ...}` and
+    /// changes nothing.
     pub async fn replace_consolidation_cluster(
         &self,
         cluster: &[Value],
@@ -786,7 +793,7 @@ impl Writer {
             }
             validate_project_write(text, source, Some(&trusted))?;
         }
-        let items = new_texts
+        let items: Vec<NewMemory> = new_texts
             .iter()
             .map(|t| NewMemory {
                 text: t.clone(),
@@ -797,19 +804,60 @@ impl Writer {
                 ])),
             })
             .collect();
-        let added = self
-            .add_locked(items, false, Some(&trusted), Vec::new())
-            .await?;
-        if added.is_empty() {
+        if items.is_empty() {
             return Ok(json!({"error": "add_memories stored nothing; originals left untouched"}));
         }
-        // `delete_memories(old_ids)`: pinned records stay; more than 10 make a snapshot.
+        let at = super::now();
+        let links: Vec<Value> = old_ids
+            .iter()
+            .map(|id| json!({"to_id": id, "type": "supersedes", "created_at": at}))
+            .collect();
+        let extra = vec![Map::from_iter([("links".to_owned(), json!(links))]); items.len()];
         let unique: Vec<u64> = old_ids
             .iter()
             .map(|&i| i as u64)
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
+        if !self.consolidation_archive {
+            return self.replace_v5(items, &trusted, &old_ids, unique).await;
+        }
+        let reserved = self.e().state.reserve_ids(items.len() as u64)?;
+        let first = reserved.start;
+        let added: Vec<u64> = reserved.clone().collect();
+        let op = json!({"op": "merge", "ids": unique, "new": first});
+        let entry = self.begin(&op)?;
+        let steps = async {
+            self.put_new(items, Some(&trusted), extra, reserved).await?;
+            for &n in &added {
+                for &o in &old_ids {
+                    self.linked(n as i64, o, "supersedes", source);
+                }
+            }
+            let records = self.records(&unique).await?;
+            self.archive(records, Some(first)).await
+        };
+        let done = steps.await;
+        self.close(entry, &op, done).await?;
+        Ok(json!({"added_ids": added, "archived_ids": old_ids}))
+    }
+
+    /// The v5.19.0 replacement (`CONSOLIDATION_ARCHIVE=false`): add the new
+    /// texts with no links, then delete the members (`delete_memories`:
+    /// pinned records stay; more than 10 make a snapshot).
+    async fn replace_v5(
+        &self,
+        items: Vec<NewMemory>,
+        trusted: &TrustedAuthorship,
+        old_ids: &[i64],
+        unique: Vec<u64>,
+    ) -> Result<Value> {
+        let added = self
+            .add_locked(items, false, Some(trusted), Vec::new())
+            .await?;
+        if added.is_empty() {
+            return Ok(json!({"error": "add_memories stored nothing; originals left untouched"}));
+        }
         let delete: Vec<Record> = self
             .records(&unique)
             .await?

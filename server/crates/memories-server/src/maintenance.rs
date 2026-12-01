@@ -258,15 +258,14 @@ pub async fn consolidate_cluster(
         .await
         .map_err(|e| Failure::Provider(e.to_string()))?;
     let parsed = parse_json_array(&reply.text);
-    // Python makes `str(t)` of each item, then needs a text that is not blank.
+    // Each item must be a string that is not blank. Python made `str(t)` of
+    // each item, so `[null]` stored the text "None" (finding 2).
     let texts: Vec<String> = parsed
         .iter()
-        .map(|t| match t {
-            Value::String(s) => s.clone(),
-            other => py_str(other),
-        })
+        .map_while(|t| t.as_str().map(str::to_owned))
         .collect();
-    if texts.is_empty() || texts.iter().any(|t| t.trim().is_empty()) {
+    if texts.is_empty() || texts.len() != parsed.len() || texts.iter().any(|t| t.trim().is_empty())
+    {
         let e = json!("unparseable consolidation response");
         return Ok(none(("error", e), Vec::new()));
     }
@@ -291,6 +290,28 @@ pub async fn consolidate_cluster(
         json!({"merged_count": cluster.len(), "new_count": texts.len(), "old_ids": old_ids,
               "new_texts": texts, "dry_run": dry_run}),
     )
+}
+
+/// The audit rows of a consolidation that archived its members.
+async fn audit_consolidated(state: &Arc<AppState>, cluster: &[Value], r: &Value) {
+    if r["dry_run"] == true || r["merged_count"].as_u64().unwrap_or(0) == 0 {
+        return;
+    }
+    let members: Vec<(i64, String)> = cluster
+        .iter()
+        .filter_map(|m| Some((m["id"].as_i64()?, member_str(m, "source"))))
+        .collect();
+    state
+        .audit_archived("consolidation", &members, &Map::new())
+        .await;
+}
+
+/// The `(id, source)` of each ID, from the catalog.
+fn with_sources(w: &Writer, ids: impl IntoIterator<Item = i64>) -> Vec<(i64, String)> {
+    let c = w.engine.catalog();
+    ids.into_iter()
+        .map(|id| (id, c.get(id).map(|e| e.source.clone()).unwrap_or_default()))
+        .collect()
 }
 
 fn seed() -> u64 {
@@ -332,7 +353,10 @@ pub async fn consolidate(
     let mut results = Vec::with_capacity(clusters.len());
     for cluster in &clusters {
         match consolidate_cluster(&provider, &w, cluster, dry_run).await {
-            Ok(r) => results.push(r),
+            Ok(r) => {
+                audit_consolidated(&state, cluster, &r).await;
+                results.push(r)
+            }
             Err(Failure::Write(WriteError::Policy(p))) => {
                 return Err(err(StatusCode::UNPROCESSABLE_ENTITY, p.0));
             }
@@ -385,22 +409,31 @@ async fn prune_candidates(state: &AppState, w: &Writer) -> Result<Vec<i64>, Stri
 
 /// Archives the candidates, at most `PRUNE_MAX` in one run, and returns the
 /// count. A prune never deletes (`docs/decisions/2026-11-29-prune-archives.md`).
+/// Each archived record gets an audit row (finding 2).
 async fn archive_candidates(
-    state: &AppState,
+    state: &Arc<AppState>,
     w: &Writer,
     candidates: &[i64],
 ) -> Result<usize, WriteError> {
     let at = PyDateTime::now_utc().isoformat_utc();
-    let mut archived = 0;
+    let mut archived = Vec::new();
+    let mut result = Ok(());
     for &id in candidates {
-        if archived == PRUNE_MAX || state.stopping.load(Ordering::Relaxed) {
+        if archived.len() == PRUNE_MAX || state.stopping.load(Ordering::Relaxed) {
             break;
         }
-        if w.archive_pruned(id, &at).await? {
-            archived += 1;
+        match w.archive_pruned(id, &at).await {
+            Ok(true) => archived.push(id),
+            Ok(false) => {}
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
         }
     }
-    Ok(archived)
+    let rows = with_sources(w, archived.iter().copied());
+    state.audit_archived("prune", &rows, &Map::new()).await;
+    result.map(|()| archived.len())
 }
 
 /// `POST /maintenance/prune?dry_run=`. `pruned` is the count of archived records.
@@ -717,6 +750,10 @@ pub struct SchedulerConfig {
     pub consolidation: bool,
     pub conflict_drain: bool,
     pub conflict_max: usize,
+    /// `MAINTENANCE_CONFLICT_MIN_AGE_DAYS` (Rust only, default 7): the job
+    /// resolves only a conflict flagged this many days ago or more, so the
+    /// owner sees a new conflict in `GET /memory/conflicts` first (finding 21).
+    pub conflict_min_age_days: i64,
     pub prune: bool,
 }
 
@@ -739,6 +776,14 @@ impl SchedulerConfig {
             conflict_drain: max >= 0
                 && config::parse_bool(var("MAINTENANCE_CONFLICT_DRAIN").as_deref(), true),
             conflict_max: max.max(0) as usize,
+            conflict_min_age_days: {
+                let (days, warn) =
+                    config::parse_int(var("MAINTENANCE_CONFLICT_MIN_AGE_DAYS").as_deref(), 7, 0);
+                if let Some(w) = warn {
+                    tracing::warn!("MAINTENANCE_CONFLICT_MIN_AGE_DAYS: {w}");
+                }
+                days
+            },
         })
     }
 
@@ -757,7 +802,7 @@ impl SchedulerConfig {
 }
 
 async fn run_job(
-    state: &AppState,
+    state: &Arc<AppState>,
     w: &Writer,
     provider: &Provider,
     job: &Job,
@@ -776,24 +821,40 @@ async fn run_job(
                         r = Ok("stopped at shutdown".into());
                         break;
                     }
-                    if let Err(e) = consolidate_cluster(provider, w, c, false).await {
-                        r = Err(format!("{e:?}"));
-                        break;
+                    match consolidate_cluster(provider, w, c, false).await {
+                        Ok(done) => audit_consolidated(state, c, &done).await,
+                        Err(e) => {
+                            r = Err(format!("{e:?}"));
+                            break;
+                        }
                     }
                 }
                 r
             }
         },
-        "conflict_drain" => w
-            .resolve_conflicts(false, cfg.conflict_max)
+        "conflict_drain" => match w
+            .resolve_conflicts_older(false, cfg.conflict_max, cfg.conflict_min_age_days)
             .await
-            .map(|r| {
-                format!(
-                    "{} resolved, {} need review, {} orphaned markers cleared",
-                    r["resolved_count"], r["needs_review_count"], r["orphaned_count"]
-                )
-            })
-            .map_err(|e| e.to_string()),
+        {
+            Err(e) => Err(e.to_string()),
+            Ok(r) => {
+                for done in r["resolved"].as_array().into_iter().flatten() {
+                    let Some(id) = done["archived"].as_i64() else {
+                        continue;
+                    };
+                    let extra = Map::from_iter([("kept".to_owned(), done["kept"].clone())]);
+                    let rows = with_sources(w, [id]);
+                    state.audit_archived("conflict_drain", &rows, &extra).await;
+                }
+                Ok(format!(
+                    "{} resolved, {} need review, {} orphaned markers cleared, {} wait for review",
+                    r["resolved_count"],
+                    r["needs_review_count"],
+                    r["orphaned_count"],
+                    r["waiting_count"]
+                ))
+            }
+        },
         _ => match prune_candidates(state, w).await {
             Err(e) => Err(e),
             Ok(ids) => archive_candidates(state, w, &ids)
@@ -914,6 +975,7 @@ mod tests {
             consolidation,
             conflict_drain,
             conflict_max: 200,
+            conflict_min_age_days: 7,
             prune,
         };
         // The defaults: only the conflict queue, which deletes nothing.

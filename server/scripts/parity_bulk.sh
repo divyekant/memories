@@ -88,7 +88,7 @@ print(",".join(names))
 PY
 )"
 # The golden file has the v5 duplicate rules (decision 2026-11-30-duplicate-same-source).
-DUPLICATE_SAME_SOURCE=false start_rust golden
+DUPLICATE_SAME_SOURCE=false KEYWORD_TRIM_PUNCTUATION=false start_rust golden
 .venv/bin/python -m parity replay --base-url "http://127.0.0.1:$rs_port" --allow-nonempty \
   --only "$cases" --out "$work/golden-replay.ndjson"
 stop

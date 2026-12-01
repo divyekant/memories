@@ -1,6 +1,8 @@
 //! Score rules of `memory_engine.py` (v5.19.0): tokens, rounding, recency,
 //! confidence, the temporal filter, the signal weights and `relative_score`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::pydt::PyDateTime;
 
 /// Python `round(x, digits)`: the nearest decimal, ties to even on the
@@ -40,12 +42,25 @@ fn trim_token(t: &str) -> &str {
     }
 }
 
+static TRIM_PUNCTUATION: AtomicBool = AtomicBool::new(true);
+
+/// `KEYWORD_TRIM_PUNCTUATION` (Rust only, default on). `false` keeps the
+/// v5.19.0 tokens, for the parity runs. Set it once at the start.
+pub fn set_trim_punctuation(on: bool) {
+    TRIM_PUNCTUATION.store(on, Ordering::Relaxed);
+}
+
+pub fn trim_punctuation() -> bool {
+    TRIM_PUNCTUATION.load(Ordering::Relaxed)
+}
+
 /// The BM25 tokens of a stored text or a query: Python `text.lower().split()`,
-/// then [`trim_token`] on each token.
+/// then [`trim_token`] on each token if [`trim_punctuation`] is on.
 pub fn doc_tokens(text: &str) -> Vec<String> {
+    let trim = trim_punctuation();
     py_split(&text.to_lowercase())
         .into_iter()
-        .map(|t| trim_token(t).to_owned())
+        .map(|t| if trim { trim_token(t) } else { t }.to_owned())
         .collect()
 }
 

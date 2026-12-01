@@ -439,3 +439,180 @@ async fn an_update_supersedes_and_keeps_the_fact_of_a_refused_target() {
     let _ = engine.store.delete_collection().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Finding 2 (2026-11-30): in a job, a DELETE archives the record and names
+/// the job, and a DELETE, UPDATE or CONFLICT target that the AUDN prompt did
+/// not show is refused. A refused target does not make the job retry.
+#[tokio::test]
+#[ignore = "needs a Qdrant server and the embedder: set QDRANT_TEST_URL and ORT_DYLIB_PATH"]
+async fn a_job_delete_archives_and_a_target_out_of_the_prompt_is_refused() {
+    use std::collections::HashSet;
+
+    let (w, engine, dir) = writer("shown").await;
+    let src = "eval/mine";
+    let shown_rec = add(&w, "The build runs on the old runner.", src).await;
+    let unrelated = add(&w, "The office plant needs water on Fridays.", src).await;
+    let facts = vec![
+        json!({"text": "The old runner is gone.", "category": "decision"}),
+        json!({"text": "Builds run on the new runner.", "category": "decision"}),
+        json!({"text": "Builds may run on either runner.", "category": "decision"}),
+    ];
+    let decisions = actions(json!([
+        {"action": "DELETE", "fact_index": 0, "old_id": unrelated},
+        {"action": "UPDATE", "fact_index": 1, "old_id": unrelated, "new_text": "x"},
+        {"action": "CONFLICT", "fact_index": 2, "old_id": unrelated},
+        {"action": "DELETE", "fact_index": 0, "old_id": shown_rec},
+    ]));
+    let exec = Exec {
+        writer: &w,
+        source: src,
+        allowed: None,
+        trusted: None,
+        job_id: Some("job-2"),
+        document_at: None,
+        gate: false,
+        threshold: 0.0,
+        foreign_add: true,
+        refused_add: true,
+    };
+    let shown: HashSet<i64> = [shown_rec].into_iter().collect();
+    let r = exec
+        .run_shown(&decisions, &facts, Some(&shown))
+        .await
+        .unwrap();
+    let acts = r["actions"].as_array().unwrap();
+    let names: Vec<_> = acts.iter().map(|a| a["action"].clone()).collect();
+    assert_eq!(
+        names,
+        ["skipped", "fallback_add", "fallback_add", "delete"],
+        "{r}"
+    );
+    assert_eq!(
+        (&acts[0]["reason"], &acts[0]["old_id"]),
+        (&json!("not_shown"), &json!(unrelated))
+    );
+    for a in &acts[1..3] {
+        assert_eq!(a["refused_old_id"], unrelated, "{a}");
+        let rec = w.get(a["id"].as_i64().unwrap()).await.unwrap();
+        assert!(rec.field("conflicts_with").is_none() && rec.field("supersedes").is_none());
+    }
+    // The unrelated record stays as it was.
+    let rec = w.get(unrelated).await.unwrap();
+    assert!(rec.field("archived").is_none());
+    assert_eq!(
+        rec.text.as_deref(),
+        Some("The office plant needs water on Fridays.")
+    );
+    // The shown record is archived, not deleted, and names the job.
+    assert_eq!(acts[3]["archived"], true);
+    let rec = w.get(shown_rec).await.unwrap();
+    assert_eq!(rec.field("archived"), Some(json!(true)));
+    assert_eq!(
+        rec.field("archived_by_extraction_job"),
+        Some(json!("job-2"))
+    );
+    assert_eq!(r["deleted_count"], 1);
+
+    // With EXTRACT_REFUSED_TARGET_ADD=false each refused target is skipped.
+    // Only refused targets: the job completes and does not retry.
+    let v5 = Exec {
+        refused_add: false,
+        ..exec
+    };
+    let r = v5
+        .run_shown(&decisions[..3], &facts, Some(&shown))
+        .await
+        .unwrap();
+    let reasons: Vec<_> = r["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["action"].clone(), a["reason"].clone()))
+        .collect();
+    assert_eq!(
+        reasons,
+        vec![(json!("skipped"), json!("not_shown")); 3],
+        "{r}"
+    );
+
+    // The commit route (no job, no prompt check) keeps the v5 delete.
+    let commit = Exec {
+        job_id: None,
+        ..exec
+    };
+    let r = commit.run(&decisions[..1], &facts).await.unwrap();
+    assert_eq!(r["actions"][0]["action"], "delete", "{r}");
+    assert!(r["actions"][0].get("archived").is_none());
+    assert!(!engine.catalog().contains(unrelated));
+
+    let _ = engine.store.delete_collection().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Findings 2 and 21 (2026-11-30): a consolidation keeps the members as
+/// archived records and accepts only string items in the LLM reply.
+#[tokio::test]
+#[ignore = "needs a Qdrant server and the embedder: set QDRANT_TEST_URL and ORT_DYLIB_PATH"]
+async fn a_consolidation_archives_the_members_and_needs_string_items() {
+    use memories_extract::provider::Provider;
+    use memories_extract::replay::ReplayServer;
+    use memories_server::maintenance::consolidate_cluster;
+
+    let (w, engine, dir) = writer("consolidate").await;
+    let src = "claude-code/a/ops";
+    let ids = [
+        add(&w, "The deploy pipeline runs on GitHub Actions.", src).await,
+        add(
+            &w,
+            "The deploy pipeline runs on GitHub Actions workflows.",
+            src,
+        )
+        .await,
+        add(&w, "Our deploy pipeline runs on GitHub Actions.", src).await,
+    ];
+    add(
+        &w,
+        "The deploy pipeline runs on GitHub Actions.",
+        "codex/b/ops",
+    )
+    .await;
+    let clusters = w.consolidation_clusters("", 90, 1).await.unwrap();
+    assert_eq!(clusters.len(), 1, "one source in each cluster");
+    let reply = |text: &str| (200, json!({"response": text, "done": true}));
+    let server = ReplayServer::start(
+        vec![
+            reply("[null]"),
+            reply("[\"Deploys run on GitHub Actions.\", 4]"),
+            reply("[\"Deploys run on GitHub Actions.\"]"),
+        ],
+        vec![],
+    )
+    .await;
+    let url = server.base_url();
+    let env = |k: &str| match k {
+        "EXTRACT_PROVIDER" => Some("ollama".to_string()),
+        "OLLAMA_URL" => Some(url.clone()),
+        _ => None,
+    };
+    let provider = Provider::from_env(None, None, env).unwrap().unwrap();
+    let before = engine.catalog().len();
+    for _ in 0..2 {
+        let r = consolidate_cluster(&provider, &w, &clusters[0], false)
+            .await
+            .unwrap();
+        assert_eq!(r["error"], "unparseable consolidation response", "{r}");
+        assert_eq!(engine.catalog().len(), before, "no None text is stored");
+    }
+    let r = consolidate_cluster(&provider, &w, &clusters[0], false)
+        .await
+        .unwrap();
+    assert_eq!(r["merged_count"], 3, "{r}");
+    for id in ids {
+        let rec = w.get(id).await.unwrap();
+        assert_eq!(rec.field("archived"), Some(json!(true)), "member {id}");
+        assert!(rec.field("superseded_by").is_some());
+    }
+    assert_eq!(engine.catalog().len(), before + 1);
+    let _ = engine.store.delete_collection().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

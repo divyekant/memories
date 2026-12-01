@@ -69,7 +69,7 @@ start_python() {
 start_rust() {
   API_KEY="$key" DATA_DIR="$work/rust" AUDIT_LOG=true USAGE_TRACKING=true \
     QDRANT_COLLECTION="$collection" EXTRACT_PROVIDER=ollama OLLAMA_URL="http://127.0.0.1:$llm_port" \
-    "$rust_bin" serve --port "$rs_port" >> "$work/rust.log" 2>&1 &
+    KEYWORD_TRIM_PUNCTUATION=false CONSOLIDATION_ARCHIVE=false "$rust_bin" serve --port "$rs_port" >> "$work/rust.log" 2>&1 &
   pid=$!
   wait_up "$rs_port"
 }

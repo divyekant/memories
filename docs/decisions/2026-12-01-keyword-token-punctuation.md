@@ -27,12 +27,35 @@ dk approved the fix on 2026-11-30.
 ## Deploy
 
 The keyword vectors of the stored records keep the old tokens until a
-keyword pass writes them again. The automatic pass starts only when
-`avgdl` moves, and this change does not move `avgdl`. Production needs one
-keyword pass after the deploy. Ask dk before this pass. The server has no
-route or command that starts a pass on demand. A pass starts at the next
-check when the keyword pass row in `state.db` has no `avgdl` value, or has a
-cursor, and the store has 1,000 records or more.
+keyword pass writes them again. The automatic pass started only when
+`avgdl` moved, and this change does not move `avgdl`.
+
+- The keyword pass state in `state.db` has a tokenizer version
+  (`keyword_pass_tokenizer`). Version 1 is the v5 tokens. Version 2 is this
+  change (`keyword::TOKENIZER_VERSION`). A completed pass writes the version
+  of its tokens. A pass of a binary before this change has no value, which
+  counts as version 1.
+- At each check (`MEMORIES_KEYWORD_REFRESH_CHECK_SEC`, 60 s), a store with
+  records whose pass version is not the current version starts one pass,
+  with no `min_records` limit. Thus production gets one pass after the
+  deploy, with no manual step.
+- This is the normal background pass of decision P0-2
+  (`2026-11-16-rust-keyword-index.md`): the write lock is held for one batch
+  of 100 records, so adds continue during the pass. The pass continues after
+  a stop.
+- Until the pass ends, a record that it did not reach yet keeps its old
+  vector. The search is correct for those records with the v5 rule.
+
+## Switch
+
+`KEYWORD_TRIM_PUNCTUATION` (Rust only, default `true`). `false` keeps the
+v5.19.0 tokens (no trim) for the parity runs that compare search-based
+results with the Python server: `parity_pipeline.sh` (both runs),
+`parity_writes.sh`, `parity_maintenance.sh`, `parity_promotions.sh`,
+`gate_g6.sh` and the golden replay of `parity_bulk.sh`. The live run of
+`parity_bulk.sh` keeps the default, because the case `kw-punct-search`
+checks the v6 rule. With `false`, the effective tokenizer version is 1, so
+a parity run does not start a pass.
 
 ## Parity
 
@@ -63,3 +86,7 @@ change. Both runs pass the gate.
 - `server/crates/memories-engine/src/keyword.rs`,
   `punctuation_at_the_ends_does_not_stop_a_match`.
 - `server/crates/memories-engine/tests/rank_golden.rs`, `tokens`.
+- `server/crates/memories-engine/src/writes/refresh.rs`,
+  `a_tokenizer_change_starts_one_pass`.
+- `server/crates/memories-engine/tests/keyword_refresh.rs`,
+  `a_pass_of_an_older_tokenizer_starts_one_new_pass` (Qdrant).

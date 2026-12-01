@@ -95,6 +95,10 @@ fn main() -> std::process::ExitCode {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
+    memories_engine::rank::scores::set_trim_punctuation(config::parse_bool(
+        std::env::var("KEYWORD_TRIM_PUNCTUATION").ok().as_deref(),
+        true,
+    ));
 
     // With no command, run `serve`, so that a plain `docker run` starts the server.
     let cli = if args.len() == 1 {
@@ -419,6 +423,8 @@ async fn open_writer(cfg: &Config, state: &AppState) -> Result<Option<Arc<Writer
     writer.events = state.events.clone();
     writer.same_source =
         config::parse_bool(std::env::var("DUPLICATE_SAME_SOURCE").ok().as_deref(), true);
+    writer.consolidation_archive =
+        config::parse_bool(std::env::var("CONSOLIDATION_ARCHIVE").ok().as_deref(), true);
     Ok(Some(Arc::new(writer)))
 }
 

@@ -212,3 +212,34 @@ impl AppState {
         .await;
     }
 }
+
+/// The audit action of a record that a job archived with no request.
+pub const AUTO_ARCHIVED: &str = "memory.auto_archived";
+
+impl AppState {
+    /// One `memory.auto_archived` row for each `(id, source)` that the job
+    /// `job` archived (finding 2). The key is `system` and the key name is the
+    /// job; `metadata` has `job` and the fields of `extra`. With `AUDIT_LOG`
+    /// off, nothing.
+    pub async fn audit_archived(
+        self: &Arc<Self>,
+        job: &str,
+        records: &[(i64, String)],
+        extra: &Map<String, Value>,
+    ) {
+        for (id, source) in records {
+            let mut metadata = extra.clone();
+            metadata.insert("job".into(), Value::String(job.into()));
+            self.audit(Entry {
+                action: AUTO_ARCHIVED.into(),
+                key_id: "system".into(),
+                key_name: job.into(),
+                resource_id: id.to_string(),
+                source_prefix: source.clone(),
+                ip: String::new(),
+                metadata,
+            })
+            .await;
+        }
+    }
+}

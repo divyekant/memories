@@ -133,6 +133,10 @@ pub struct Writer {
     /// read only the target source, and "identical" needs equal text. Off
     /// gives the v5 rule: all sources, and similarity alone.
     pub same_source: bool,
+    /// `CONSOLIDATION_ARCHIVE` (Rust only, default on): a consolidation
+    /// cluster has one source, and the members are archived. Off gives the
+    /// v5 rule for the parity runs: all sources, and the members are deleted.
+    pub consolidation_archive: bool,
     /// `DATA_DIR`: the snapshot manifest is in `snapshots/manifest.json`.
     data_dir: PathBuf,
 }
@@ -235,6 +239,7 @@ impl Writer {
             pass: Mutex::new(()),
             identical_threshold,
             same_source: true,
+            consolidation_archive: true,
             data_dir,
         };
         writer.repair().await?;

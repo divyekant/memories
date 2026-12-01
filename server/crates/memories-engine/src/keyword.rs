@@ -8,6 +8,22 @@ pub const B: f64 = 0.75;
 
 pub use crate::rank::scores::doc_tokens;
 
+/// The version of [`doc_tokens`]. Increase it at each change of the tokens:
+/// the next start then writes each keyword vector again (one pass).
+/// 1: the v5.19.0 tokens. 2: the ends of each token lose their punctuation
+/// (finding 15).
+pub const TOKENIZER_VERSION: u32 = 2;
+
+/// The version of the tokens that [`doc_tokens`] gives now: 1 when
+/// `KEYWORD_TRIM_PUNCTUATION` is off.
+pub fn tokenizer_version() -> u32 {
+    if crate::rank::scores::trim_punctuation() {
+        TOKENIZER_VERSION
+    } else {
+        1
+    }
+}
+
 /// FNV-1a 32-bit hash of the UTF-8 bytes.
 pub fn token_id(token: &str) -> u32 {
     token.bytes().fold(0x811C_9DC5, |h: u32, b| {
