@@ -187,7 +187,23 @@ def _dedup_archived_cases():
     ]
 
 
+def _keyword_punctuation_cases():
+    """Finding 15 (2026-11-30): v6 strips punctuation at the ends of each keyword token,
+    so the query "61734" matches the stored text "...port 61734.". Python has no keyword
+    match. See parity/intended.json."""
+    src = "codex/parity-kw"
+    return [
+        c("kw-punct-add-a", "POST", "/memory/add",
+          json={"text": "Parity: the relay listens on port 61734.", "source": src}),
+        c("kw-punct-add-b", "POST", "/memory/add",
+          json={"text": "Parity: the backup relay listens on port 61999.", "source": src}),
+        c("kw-punct-search", "POST", "/search",
+          json={"query": "61734", "hybrid": True, "vector_weight": 0.0, "k": 2, "source_prefix": src}),
+    ]
+
+
 def build():
     keys = [x for x in scenario._key_cases() if x["name"] in ("keys-create-ro", "keys-create-rw", "keys-update")]
     return scenario.fill(seed.build() + keys + _error_cases() + _delete_cases() + _duplicate_cases()
-                         + _extract_failure_cases() + _dedup_archived_cases())
+                         + _extract_failure_cases() + _dedup_archived_cases()
+                         + _keyword_punctuation_cases())

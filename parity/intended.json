@@ -290,5 +290,54 @@
       }
     },
     "reason": "Python pairs an archived record with its active replacement (pairs 247/249 and 250/251 come from a supersede), and its dedup removes the higher ID, the active record. Rust leaves archived records out of the scan (finding 16, docs/decisions/2026-12-01-dedup-skips-archived.md)."
+  },
+  {
+    "case": "kw-punct-search",
+    "route": "POST /search",
+    "python": {
+      "status": 200
+    },
+    "rust": {
+      "status": 200,
+      "body": {
+        "count": 2,
+        "query": "61734",
+        "results": [
+          {
+            "base_rrf_score": 0.015,
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "graph_support": 0.0,
+            "graph_via": [],
+            "id": 252,
+            "last_reinforced_at": "<volatile:str>",
+            "match_type": "direct",
+            "relative_score": 1.0,
+            "rrf_score": 0.015,
+            "source": "codex/parity-kw",
+            "text": "Parity: the relay listens on port 61734.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          },
+          {
+            "base_rrf_score": 0.0,
+            "confidence": 1.0,
+            "created_at": "<volatile:str>",
+            "graph_support": 0.0,
+            "graph_via": [],
+            "id": 253,
+            "last_reinforced_at": "<volatile:str>",
+            "match_type": "direct",
+            "relative_score": 0.0,
+            "rrf_score": 0.0,
+            "source": "codex/parity-kw",
+            "text": "Parity: the backup relay listens on port 61999.",
+            "timestamp": "<volatile:str>",
+            "updated_at": "<volatile:str>"
+          }
+        ]
+      }
+    },
+    "reason": "Python splits keyword tokens on white space only: the stored token is \"61734.\", and the query \"61734\" has no keyword match. Rust strips punctuation at both ends of each token (finding 15, docs/decisions/2026-12-01-keyword-token-punctuation.md)."
   }
 ]
