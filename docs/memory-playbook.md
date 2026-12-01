@@ -275,6 +275,8 @@ shared mode is disabled rather than guessing which host is authoritative.
 
 ## 7. Phase 2 promotion activation gate (off by default)
 
+> **v6:** The v6 server supports only `PROJECT_PROMOTION_MODE=off`. With `shadow` or `auto`, the v6 server stops at start. The rest of this section describes the Python server v5.19.0.
+
 Phase 2 adds a private-first, model-reviewed promotion path, but this
 repository remains inert until the release evidence gates below are met. The
 host cap defaults to off and is an operator setting, not an authorization

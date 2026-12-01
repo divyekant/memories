@@ -67,11 +67,11 @@ after the search.
 
 | Item | State | Task |
 |---|---|---|
-| Feedback scores in the fusion | Not used. `usage.db` is not ported. | P5-1 |
-| Usage rows (retrievals, graph and temporal counts) | Not written. | P5-1 |
+| Feedback scores in the fusion | Used. When `feedback_weight` is more than 0 and `USAGE_TRACKING` is on, the search reads the feedback scores of `usage.db`. | P5-1 (done) |
+| Usage rows (retrievals, graph and temporal counts) | Written when `USAGE_TRACKING` is on. | P5-1 (done) |
 | Hybrid results with real keyword scores | Not checked here. The parity cases mask them. Gate G3 measures them (`gates/G3.md`). | P2-4 (done) |
 | Keyword scores of `bm25_candidates` in explain | Not equal to Python: the Qdrant IDF formula is different (decision P0-2). The IDs and order are near the same. | None |
 | Confidence half-life of extraction profiles | The default of 90 days applies. | Later task |
-| Graph cache | The graph is made again for each search. | Later task |
+| Graph cache | The catalog keeps the link graph. A write that changes a link or removes a link target makes the graph again. | Done |
 | No `QDRANT_URL` | The routes reply 503 `Memory engine not available: QDRANT_URL is not set`. The embedded Qdrant mode is not ported (production does not use it, see `baseline.md`). | None |
 | Write of reinforcements | Each 2 s, not at once. A crash loses at most 2 s of `last_reinforced_at` values. | None |

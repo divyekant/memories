@@ -1000,5 +1000,5 @@ qmd collection add --name "sessions-$AGENT_ID" \
 - Backups created automatically before destructive ops
 - Read-only access to workspace files
 - All data persists in the bind-mounted `./data/` directory (configured in `docker-compose.yml`)
-- API docs available at http://localhost:8900/docs
+- The OpenAPI file is at http://localhost:8900/openapi.json
 - QMD bridge sync is one-way (Memories → QMD); writes to QMD markdown don't flow back to Memories

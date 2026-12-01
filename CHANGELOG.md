@@ -48,6 +48,15 @@
 - The env file uses single quotes, so a key with `$`, `"`, `\` or a backtick stays literal for bash and for `docker compose --env-file`. The installers refuse a value with a single quote or a line break. An env file from an earlier version keeps its double quotes until you edit it.
 - `memories config show` and `memories config set api_key` show only the first 8 characters of the key, also in JSON output and in a pipe.
 
+### Documentation
+
+- `README.md` and `GETTING_STARTED.md` no longer tell you to set `PROJECT_PROMOTION_MODE=shadow`. The v6 server stops at start with `shadow` or `auto`.
+- The Cloud Sync pages say that the v6 server has no Cloud Sync (`README.md`, `docs/cloud-sync.md`, `docs/api.md`, `docs/api-coverage.md`, `docs/architecture.md`).
+- `docs/api.md` has an index of all 97 served routes. The OpenAPI file is at `/openapi.json` (there is no `/docs` page), and the audit route is `GET /audit` (not `/audit/log`).
+- `docs/rust-rewrite/search-routes.md` says that search uses the feedback scores, writes the usage rows and keeps the link graph.
+- `docs/rust-rewrite/configuration.md` and `config.rs` list `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `METRICS_HISTORY_INTERVAL_SEC`, `METRICS_HISTORY_DAYS`, `MEMORIES_KEYWORD_REFRESH_CHECK_SEC` and `MEMORIES_KEYWORD_REFRESH_MIN_GAP_SEC`.
+- The release-process decision of 2026-06-10 is marked superseded: a PR goes into `main`, not into `develop`.
+
 ## [6.0.0] - 2026-11-24
 
 Memories 6.0.0 replaces the Python server with a Rust server that has the
