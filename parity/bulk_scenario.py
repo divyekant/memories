@@ -172,7 +172,22 @@ def _extract_failure_cases():
     ]
 
 
+def _dedup_archived_cases():
+    """Finding 16 (2026-11-30): a supersede leaves an archived old record and an active
+    new record that are near duplicates. Python pairs them, and its dedup removes the
+    higher ID, the active record. Rust leaves archived records out of the scan. See
+    parity/intended.json."""
+    return [
+        c("dedup-archived-old", "POST", "/memory/add",
+          json={"text": "Parity: the dedup gateway timeout is 30 seconds.", "source": "codex/parity-dedup"},
+          save={"dedup_old": "id"}),
+        c("dedup-archived-supersede", "POST", "/memory/supersede",
+          json={"old_id": "{{dedup_old}}", "new_text": "Parity: the dedup gateway timeout is 45 seconds."}),
+        c("dedup-archived-dry", "POST", "/memory/deduplicate", json={"threshold": 0.8, "dry_run": True}),
+    ]
+
+
 def build():
     keys = [x for x in scenario._key_cases() if x["name"] in ("keys-create-ro", "keys-create-rw", "keys-update")]
     return scenario.fill(seed.build() + keys + _error_cases() + _delete_cases() + _duplicate_cases()
-                         + _extract_failure_cases())
+                         + _extract_failure_cases() + _dedup_archived_cases())

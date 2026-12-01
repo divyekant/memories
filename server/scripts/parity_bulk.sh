@@ -78,7 +78,9 @@ routes = {
 names = []
 for line in open("parity/golden/golden.ndjson"):
     case = json.loads(line)
-    if case["name"] == "delete-by-prefix":
+    # dedup-dry: v6 leaves archived records out of the scan (finding 16). The
+    # live case dedup-archived-dry checks this difference.
+    if case["name"] in ("delete-by-prefix", "dedup-dry"):
         continue
     if case["route"] in routes or case["name"] in ("keys-create-ro", "keys-create-rw"):
         names.append(case["name"])
