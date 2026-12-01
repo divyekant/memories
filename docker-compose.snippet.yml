@@ -18,6 +18,7 @@ services:
       - "127.0.0.1:6334:6334"
     volumes:
       - ../projects/memories/data/qdrant:/qdrant/storage
+      - ../projects/memories/data/qdrant-snapshots:/qdrant/snapshots
     networks:
       - tunnel
 

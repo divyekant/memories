@@ -469,6 +469,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         .fallback(shell::not_found)
         .method_not_allowed_fallback(shell::method_not_allowed)
         .layer(CatchPanicLayer::custom(shell::panic_reply))
+        .layer(from_fn(finish_writes))
         // Python reads bodies of any size (for example `/import`).
         .layer(DefaultBodyLimit::disable())
         .layer(from_fn_with_state(state.clone(), refuse_while_migrating))
@@ -480,6 +481,27 @@ pub fn app(state: Arc<AppState>) -> Router {
             shell::client_and_access_log,
         ))
         .with_state(state)
+}
+
+/// Finding 12: each request that can write (all methods but GET) runs in its
+/// own task. A client that closes the connection drops only the wait for the
+/// reply, so the write does not stop between two steps.
+async fn finish_writes(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if request.method() == axum::http::Method::GET {
+        return next.run(request).await;
+    }
+    match tokio::spawn(next.run(request)).await {
+        Ok(response) => response,
+        // CatchPanicLayer runs inside the task, so only a cancel arrives here.
+        Err(e) => {
+            tracing::error!(error = %e, "a write task stopped");
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
 }
 
 async fn refuse_while_migrating(

@@ -581,6 +581,66 @@ async fn smart_import_keeps_the_newer_record_of_a_borderline_match() {
     t.cleanup().await;
 }
 
+/// Finding 27 (1): a smart import checks each match before the first delete.
+/// A pinned match stops the import before any change.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Qdrant server and the embedder: set QDRANT_TEST_URL and ORT_DYLIB_PATH"]
+async fn smart_import_checks_each_match_before_a_delete() {
+    let t = setup("smartpin").await;
+    let stored = ndjson(&[
+        json!({"_header": true}),
+        json!({"text": "The billing service stores invoices in Postgres.", "source": "learning/s"}),
+        json!({"text": "The search service stores its index in Qdrant.", "source": "learning/s"}),
+    ]);
+    t.import("?no_backup=true", ADMIN, &stored).await;
+    let before = t.export("", ADMIN).await;
+    let lines = [
+        "The billing service keeps all of its invoices in a Postgres database.",
+        "The search service keeps all of its index data in a Qdrant database.",
+    ];
+    let mut matched = Vec::new();
+    for (n, text) in lines.iter().enumerate() {
+        let (_, top) = t
+            .json(
+                "POST",
+                "/memory/is-novel",
+                ADMIN,
+                json!({"text": text, "threshold": 0.5}),
+            )
+            .await;
+        let sim = top["most_similar"]["similarity"].as_f64().unwrap();
+        assert!((0.80..0.95).contains(&sim), "line {n}: similarity {sim}");
+        assert_eq!(top["most_similar"]["text"], before[n + 1]["text"]);
+        matched.push(top["most_similar"]["id"].as_i64().unwrap());
+    }
+    let (s, _) = t
+        .json(
+            "PATCH",
+            &format!("/memory/{}", matched[1]),
+            ADMIN,
+            json!({"pinned": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let body = ndjson(&[
+        json!({"_header": true}),
+        json!({"text": lines[0], "source": "learning/s", "created_at": "2999-01-01"}),
+        json!({"text": lines[1], "source": "learning/s", "created_at": "2999-01-01"}),
+    ]);
+    let (s, _) = t
+        .import("?strategy=smart&no_backup=true", ADMIN, &body)
+        .await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+    let texts = |e: &[Value]| -> Vec<String> {
+        e[1..]
+            .iter()
+            .map(|r| r["text"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(texts(&t.export("", ADMIN).await), texts(&before));
+    t.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a Qdrant server and the embedder: set QDRANT_TEST_URL and ORT_DYLIB_PATH"]
 async fn ready_compares_the_store_count_with_the_catalog() {

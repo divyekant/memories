@@ -14,6 +14,7 @@ services:
       - "127.0.0.1:6333:6333"
     volumes:
       - qdrant_data:/qdrant/storage
+      - qdrant_snapshots:/qdrant/snapshots
 
   memories:
     image: ghcr.io/divyekant/memories:${MEMORIES_IMAGE_TAG:-latest}
@@ -84,5 +85,6 @@ services:
 
 volumes:
   qdrant_data:
+  qdrant_snapshots:
   memories_data:
   # remote_mcp_data:  # uncomment alongside the remote-mcp service above

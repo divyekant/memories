@@ -419,3 +419,53 @@ async fn deduplicate_removes_the_later_record_of_same_source_pairs() {
     assert_eq!(src, "team/b");
     s.cleanup().await;
 }
+
+/// Finding 19: `Writer::snapshot` keeps the newest 3 safety snapshots and
+/// deletes the others in Qdrant and in the manifest. A manual snapshot stays.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs QDRANT_TEST_URL and the embedding model"]
+async fn safety_snapshots_keep_the_newest_three() {
+    let s = setup("snapkeep").await;
+    let w = &s.writer;
+    s.add(&[("Alpha.", "team/alpha")]).await;
+    let manual = w.snapshot("manual").await.unwrap();
+    let mut made = Vec::new();
+    for _ in 0..5 {
+        // Qdrant names a snapshot by the second.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        made.push(w.snapshot("pre_delete_batch").await.unwrap());
+    }
+    let manifest: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(s.dir.join("snapshots/manifest.json")).unwrap())
+            .unwrap();
+    let names: Vec<&str> = manifest.iter().filter_map(|e| e["name"].as_str()).collect();
+    let mut want = vec![manual.as_str()];
+    want.extend(made[2..].iter().map(String::as_str));
+    assert_eq!(names, want);
+
+    let url = std::env::var("QDRANT_TEST_URL").unwrap();
+    let grpc = QdrantSettings::from_lookup(|k| (k == "QDRANT_URL").then(|| url.clone()))
+        .unwrap()
+        .grpc_url;
+    let client = qdrant_client::Qdrant::from_url(&grpc)
+        .skip_compatibility_check()
+        .build()
+        .unwrap();
+    let collection = w.engine.store.collection().to_owned();
+    let stored: Vec<String> = client
+        .list_snapshots(collection.as_str())
+        .await
+        .unwrap()
+        .snapshot_descriptions
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    for old in &made[..2] {
+        assert!(!stored.contains(old), "{old} stays in Qdrant");
+    }
+    for keep in want {
+        assert!(stored.iter().any(|n| n == keep), "{keep} is not in Qdrant");
+        let _ = w.engine.store.delete_snapshot(keep).await;
+    }
+    s.cleanup().await;
+}

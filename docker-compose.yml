@@ -16,6 +16,7 @@ services:
       - "127.0.0.1:6334:6334"
     volumes:
       - qdrant-storage:/qdrant/storage
+      - qdrant-snapshots:/qdrant/snapshots
 
   memories:
     # The Rust server (v6). To build the Python server (v5, the rollback
@@ -128,4 +129,5 @@ services:
 
 volumes:
   qdrant-storage:
+  qdrant-snapshots:
   remote_mcp_data:

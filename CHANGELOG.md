@@ -26,6 +26,12 @@
 - A novelty gate hit with text that is not equal now supersedes the near record of the job source (action `update`, `reason: novelty_gate`). Only equal text (after case, space and end punctuation are normalized) is a noop. `on_duplicate=supersede` uses the same "equal text" rule for the 0.97 skip.
 - `/metrics/extraction-quality` shows `gated` (gate drops, apart from LLM NOOP decisions) and `failed`.
 
+### Fixed (writes)
+
+- A client that closes the connection no longer stops a write or a restore between two steps. Each request that is not a `GET` runs in its own task. Before this change, a point could be in Qdrant and not in the catalog. Decision: `docs/decisions/2026-12-01-write-completion.md` (finding 12).
+- Safety snapshots no longer stay for ever. A bulk delete, dedupe or reembed keeps the newest 3 safety snapshots and deletes the older ones. A manual snapshot stays. `snapshots/manifest.json` goes to a temporary file first, then a rename replaces it. The compose files mount `/qdrant/snapshots` in a volume. CAUTION: the first bulk write after the deploy deletes the old safety snapshots (finding 19).
+- `POST /import?strategy=smart` checks each match before the first delete, and adds the new records before it deletes the old ones. A pinned match gives HTTP 500 with no change. Each Qdrant gRPC call has a limit of 30 s. After a failed point write, replace or delete, the server reads the points back and succeeds if the write is in effect. When the journal completes a failed supersede, merge or delete, the route returns the result, not the first error (finding 27).
+
 ### Fixed (extraction)
 
 - A failed extraction no longer ends as `completed`. A provider failure, a reply cut at the token limit (`max_tokens`, `length`), or a job where every action fails makes the queue retry. After 3 tries the job is `failed` with the error. The usage row has an `error` column. Decision: `docs/decisions/2026-11-30-extract-failure-retry.md`.
