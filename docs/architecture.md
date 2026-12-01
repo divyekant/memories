@@ -419,7 +419,6 @@ distinct from shell hooks:
 | `PreCompact` | `memory-flush.sh` | Extract facts from the last 20 text messages and clipped built-in tool calls and output before compaction |
 | `PostCompact` | `memory-rehydrate.sh` | Claude/Cursor rehydration; Codex's event is silent (`suppressOutput` only) |
 | `PostToolUse` | `memory-observe.sh` | Observability for memory MCP tool calls |
-| `PostToolUse` | `memory-tool-observe.sh` | Record write/edit/bash context for richer extraction |
 | `PreToolUse` | `memory-guard.sh` | Guard MEMORY.md from direct Write/Edit |
 | `SubagentStop` | `memory-subagent-capture.sh` | Capture learnings from Plan/Explore subagents |
 | `ConfigChange` | `memory-config-guard.sh` | Watchdog for user settings changes |

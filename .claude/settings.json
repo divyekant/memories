@@ -81,16 +81,6 @@
             "timeout": 1
           }
         ]
-      },
-      {
-        "matcher": "Write|Edit|Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PROJECT_DIR}/mcp-server/assets/claude-code/hooks/repo-hook.sh\" memory-tool-observe.sh",
-            "timeout": 1
-          }
-        ]
       }
     ],
     "PreToolUse": [

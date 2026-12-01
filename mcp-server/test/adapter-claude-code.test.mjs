@@ -269,3 +269,22 @@ test('install honours ctx.persistApiKey=false without disturbing anything else',
   const envFile = await readFile(join(ctx.home, '.config/memories/env'), 'utf8');
   assert.ok(envFile.includes('MEMORIES_API_KEY'), 'hooks would lose the key entirely');
 });
+
+test('install removes a hook script and its settings entry that the package no longer ships', async () => {
+  const ctx = await freshCtx();
+  const hooksDest = join(ctx.home, '.claude/hooks/memory');
+  const stale = join(hooksDest, 'memory-tool-observe.sh');
+  await mkdir(hooksDest, { recursive: true });
+  await writeFile(stale, '#!/bin/bash\n');
+  const foreign = { type: 'command', command: '/usr/local/bin/my-hook.sh' };
+  await writeJson(join(ctx.home, '.claude/settings.json'), {
+    hooks: { PostToolUse: [{ matcher: 'Write|Edit|Bash', hooks: [{ type: 'command', command: stale, timeout: 1 }, foreign] }] },
+  });
+  await adapter.install(ctx);
+  assert.ok(!(await exists(stale)));
+  const settings = await readJson(join(ctx.home, '.claude/settings.json'));
+  const commands = Object.values(settings.hooks).flat().flatMap((e) => e.hooks.map((h) => h.command));
+  assert.ok(!commands.includes(stale));
+  assert.ok(commands.includes(foreign.command));
+  assert.ok(commands.includes(join(hooksDest, 'memory-observe.sh')));
+});

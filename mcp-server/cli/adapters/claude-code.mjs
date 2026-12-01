@@ -1,4 +1,4 @@
-import { cp, mkdir, readFile, rm, writeFile, access } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rm, writeFile, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readJson, writeJson, mergeHookSettings, addPermissions, removePermissions, registerMcp } from '../lib/json-file.mjs';
 import { renderHooksJson, copyHookScripts, readonlyMcpTools } from '../lib/hooks.mjs';
@@ -24,8 +24,19 @@ const paths = (ctx) => ({
 export async function install(ctx) {
   const p = paths(ctx);
   await copyHookScripts(p.hooksSrc, p.hooksDest);
+  // An update must not keep a hook that this package no longer ships
+  // (memory-tool-observe.sh, removed in finding 44): drop its file and entry.
+  const shipped = new Set(await readdir(p.hooksSrc));
+  for (const n of await readdir(p.hooksDest))
+    if (n.startsWith('memory-') && n.endsWith('.sh') && !shipped.has(n)) await rm(join(p.hooksDest, n), { force: true });
   const hooksConfig = JSON.parse(await readFile(join(p.hooksSrc, 'hooks.json'), 'utf8'));
   let settings = await readJson(p.settings);
+  for (const [event, entries] of Object.entries(settings.hooks ?? {})) {
+    const kept = entries
+      .map((e) => ({ ...e, hooks: (e.hooks ?? []).filter((h) => !String(h.command ?? '').startsWith(join(p.hooksDest, '/'))) }))
+      .filter((e) => e.hooks.length > 0);
+    if (kept.length) settings.hooks[event] = kept; else delete settings.hooks[event];
+  }
   settings = mergeHookSettings(settings, renderHooksJson(hooksConfig, p.hooksDest));
   // Default 'memories' plus any --mcp-name overrides, deduped by
   // readonlyMcpTools() per name and again by addPermissions' Set.

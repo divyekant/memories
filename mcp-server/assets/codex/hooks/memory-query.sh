@@ -314,7 +314,10 @@ SCOPED_PREFIX_LIST=""
 if [ -n "$PROJECT" ]; then
   IFS=',' read -r -a prefix_templates <<< "$MEMORIES_SOURCE_PREFIXES"
   for raw_prefix in "${prefix_templates[@]}"; do
-    prefix=$(printf '%s' "$raw_prefix" | sed "s/{project}/$PROJECT/g" | xargs)
+    # Bash expansion, not sed and xargs: a folder name with &, / or a quote stays as it is.
+    prefix="${raw_prefix//\{project\}/$PROJECT}"
+    prefix="${prefix#"${prefix%%[![:space:]]*}"}"
+    prefix="${prefix%"${prefix##*[![:space:]]}"}"
     [ -z "$prefix" ] && continue
     queue_search "$ENRICHED_QUERY" "$prefix" "$MEMORIES_QUERY_SCOPED_K" "$MEMORIES_QUERY_SCOPED_THRESHOLD"
     [ -n "$SCOPED_PREFIX_LIST" ] && SCOPED_PREFIX_LIST="$SCOPED_PREFIX_LIST, "

@@ -1258,7 +1258,6 @@ Memories supports automatic retrieval/extraction, with client-specific behavior:
 | Subagent start | `memory-subagent-recall.sh` | Injects project memories into subagents at spawn |
 | Subagent stop | `memory-subagent-capture.sh` | Captures decisions from Plan/Explore agents |
 | Tool use observed | `memory-observe.sh` | Logs MCP tool invocations (observability) |
-| Tool use (Write/Edit/Bash) | `memory-tool-observe.sh` | Logs tool observations to session file |
 | File write attempt | `memory-guard.sh` | Blocks direct MEMORY.md writes |
 | Config changed | `memory-config-guard.sh` | Warns if hooks removed from settings |
 | Session end | `memory-commit.sh` | Final extraction pass |

@@ -209,7 +209,7 @@ for raw_prefix in "${prefix_templates[@]}"; do
     break
   fi
 
-  prefix=$(printf '%s' "$raw_prefix" | sed "s/{project}/$PROJECT/g")
+  prefix="${raw_prefix//\{project\}/$PROJECT}"
   query=$(query_for_prefix "$prefix")
   limit=3
   case "$prefix" in
