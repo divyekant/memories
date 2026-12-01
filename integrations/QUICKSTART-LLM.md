@@ -133,14 +133,6 @@ Edit `~/.claude/settings.json` and merge in:
         "timeout": 30
       }]
     }],
-    "PostToolUse": [{
-      "matcher": "Write|Edit|Bash",
-      "hooks": [{
-        "type": "command",
-        "command": "~/.claude/hooks/memory/memory-tool-observe.sh",
-        "timeout": 1
-      }]
-    }],
     "PreCompact": [{
       "matcher": "",
       "hooks": [{
@@ -444,7 +436,6 @@ curl -s https://memory.yourdomain.com/health   # prod
 | `memory-query.sh` | UserPromptSubmit | Sync | Searches project-scoped memories first and uses recent transcript context so short follow-up prompts still retrieve useful memories; injects the full playbook mandate only for prompts with candidate matches or prior-work shape, otherwise a 1-2 line reminder |
 | `memory-subagent-recall.sh` | SubagentStart | Sync | Injects project-scoped memories into subagents (Plan, Explore, code-reviewer, etc.) at spawn time |
 | `memory-extract.sh` | Stop | Async | POSTs the last exchange to `/memory/extract` for fact extraction (fires unconditionally — no keyword filter) |
-| `memory-tool-observe.sh` | PostToolUse | Async | Logs Write/Edit/Bash tool observations to a session-scoped JSONL file for richer extraction context |
 | `memory-flush.sh` | PreCompact | Async | Same as extract but with `context=pre_compact` (more aggressive before context loss) |
 | `memory-commit.sh` | SessionEnd | Async | Final extraction pass when session ends |
 

@@ -356,7 +356,8 @@ if [[ "$url" == */search/batch ]] && \
     if [ "$item_status" != "200" ] && [ "$batch_status" = "200" ]; then batch_status="$item_status"; fi
     batch_results=$(jq -c --argjson r "$item_body" '. + [$r]' <<<"$batch_results")
   done
-  jq -nc --arg url "$url" --argjson body "$body" '{url: $url, body: $body, headers: []}' >> "$FAKE_CURL_CALLS"
+  batch_headers=$(printf '%s\n' "${headers[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')
+  jq -nc --arg url "$url" --argjson body "$body" --argjson headers "$batch_headers" '{url: $url, body: $body, headers: $headers}' >> "$FAKE_CURL_CALLS"
   jq -nc --argjson r "$batch_results" '{results: $r, count: ($r | length)}'
   case "$write_out" in
     *'%{http_code}'*) printf '\n%s' "$batch_status" ;;
@@ -2631,7 +2632,7 @@ def test_active_extraction_reuses_authenticated_backend_and_credential_binding(
         "url=\"\" body=\"\" header=\"\" pending=\"\"\n"
         "for arg in \"$@\"; do\n"
         "  if [ -n \"$pending\" ]; then\n"
-        "    if [ \"$pending\" = header ]; then header=\"$arg\"; [ \"$arg\" != @- ] || header=$(cat); else body=\"$arg\"; fi\n"
+        "    if [ \"$pending\" = header ]; then case \"$arg\" in @-) header=$(cat) ;; X-API-Key:*) header=\"$arg\" ;; esac; else body=\"$arg\"; fi\n"
         "    pending=\"\"\n"
         "    continue\n"
         "  fi\n"
@@ -6613,3 +6614,77 @@ def test_failed_extract_goes_to_the_spool_and_is_sent_at_the_next_start(tmp_path
     calls = [json.loads(x) for x in (tmp_path / "curl-calls.jsonl").read_text().splitlines()]
     assert "The spool keeps a failed send." in _sent_text(calls)
     assert "Next answer." in _sent_text(calls)
+
+
+# Finding 34: the Claude Code hooks send the usage headers, as the Codex hooks do.
+def test_claude_code_hooks_send_client_and_session_headers(tmp_path: Path) -> None:
+    payload = {"session_id": "sess-34", "cwd": "/Users/example/memories", "prompt": "What did we decide about the release gate?"}
+    result, calls, _ = _run_hook(QUERY_SCRIPT, tmp_path, payload, [])
+    assert result.returncode == 0, result.stderr
+    searches = [c for c in calls if "/search" in str(c["url"]) and c.get("headers")]
+    assert searches, calls
+    for call in searches:
+        assert "X-Memories-Client: claude-code" in call["headers"]
+        assert "X-Memories-Session-Id: sess-34" in call["headers"]
+        assert "X-API-Key: test-key" in call["headers"]
+
+    transcript = tmp_path / "t.jsonl"
+    _write_turn(transcript, "claude", "Keep the header rule.", ["The hooks send the client header."], 0)
+    (tmp_path / "curl-calls.jsonl").unlink(missing_ok=True)
+    payload = {"cwd": "/Users/example/memories", "session_id": "sess-34", "transcript_path": str(transcript)}
+    result, calls, _ = _run_hook(EXTRACT_SCRIPT, tmp_path, payload, [{"url_suffix": "/memory/extract", "response": {"job_id": "j"}}])
+    assert result.returncode == 0, result.stderr
+    extracts = [c for c in calls if str(c["url"]).endswith("/memory/extract")]
+    assert extracts
+    assert "X-Memories-Client: claude-code" in extracts[0]["headers"]
+    assert "X-Memories-Session-Id: sess-34" in extracts[0]["headers"]
+
+
+# Finding 44 item 3: a folder name with & or a quote keeps its recall prefix.
+@pytest.mark.parametrize("script", ["memory-query.sh", "memory-recall.sh", "memory-subagent-recall.sh"])
+@pytest.mark.parametrize("hooks_dir", [HOOKS_DIR, CODEX_HOOKS_DIR], ids=["claude", "codex"])
+def test_recall_prefix_keeps_ampersand_and_quote(tmp_path: Path, hooks_dir: Path, script: str) -> None:
+    cwd = tmp_path / "a&b'c d"
+    cwd.mkdir()
+    payload = {"session_id": "s44", "cwd": str(cwd), "prompt": "What did we decide about the release gate?"}
+    result, calls, _ = _run_hook(
+        hooks_dir / script, tmp_path, payload, [],
+        extra_env={"MEMORIES_SOURCE_PREFIXES": "wip/{project}"},
+    )
+    assert result.returncode == 0, result.stderr
+    prefixes = {(c.get("body") or {}).get("source_prefix") for c in calls if isinstance(c.get("body"), dict)}
+    assert "wip/a&b'c d" in prefixes, prefixes
+
+
+# Finding 44 item 4: a slash at the end of MEMORIES_URL does not give //search.
+@pytest.mark.parametrize("hooks_dir", [HOOKS_DIR, CODEX_HOOKS_DIR], ids=["claude", "codex"])
+def test_memories_url_trailing_slash_is_stripped(tmp_path: Path, hooks_dir: Path) -> None:
+    payload = {"session_id": "s44", "cwd": "/Users/example/memories", "prompt": "What did we decide about the release gate?"}
+    result, calls, _ = _run_hook(
+        hooks_dir / "memory-query.sh", tmp_path, payload, [],
+        extra_env={"MEMORIES_URL": "http://127.0.0.1:9999//"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert calls
+    assert all("9999/" + "/" not in str(c["url"]) for c in calls), [c["url"] for c in calls]
+
+
+# Finding 44 item 1: the observe hook that wrote each Bash command to /tmp is gone.
+def test_tool_observe_hook_is_removed() -> None:
+    assert not (HOOKS_DIR / "memory-tool-observe.sh").exists()
+    for cfg in (HOOKS_DIR / "hooks.json", REPO_ROOT / ".claude" / "settings.json"):
+        assert "memory-tool-observe" not in cfg.read_text()
+
+
+# Finding 44 item 2: an append-only client file stays under its size limit.
+@pytest.mark.parametrize("hooks_dir", [HOOKS_DIR, CODEX_HOOKS_DIR], ids=["claude", "codex"])
+def test_client_log_has_a_size_limit(tmp_path: Path, hooks_dir: Path) -> None:
+    log = tmp_path / "hook.log"
+    log.write_text("old line\n" * 300_000)
+    subprocess.run(
+        ["bash", "-c", f'MEMORIES_LOG="{log}"; source "{hooks_dir / "_lib.sh"}"; _log_info "new line"'],
+        check=True, capture_output=True, text=True,
+    )
+    assert log.stat().st_size <= 1024 * 1024
+    assert log.read_text().endswith("new line\n")
+    assert log.read_text().startswith("old line\n")

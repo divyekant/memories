@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Fixed (hooks, finding 34)
+
+- The Claude Code hooks send `X-Memories-Client`, `X-Memories-Session-Id` and `X-Memories-Invocation` on `/search`, `/search/batch` and `/memory/extract`, as the Codex hooks do. Before this change, `GET /usage` showed most searches with the client "(unknown)".
+
+### Fixed (hooks, finding 44)
+
+- The PostToolUse hook `memory-tool-observe.sh` is removed. It wrote each Bash command to `/tmp/memories-observations/`, in files that each local user could read, and no code read these files. `memories-mcp init` removes the old script and its `settings.json` entry. Old files in `/tmp/memories-observations/` stay until the system clears `/tmp`.
+- Client files have a size limit: `hook.log` and `tool-usage.log` 1 MiB, `active-search.jsonl` 10 MiB. Past the limit, a hook keeps the newest half.
+- A folder name with `&`, `/` or a quote keeps its recall prefix. Before this change, `sed` put `{project}` in place of `&`, and `xargs` stopped the prompt hook at a quote. Bash 5.2 `patsub_replacement` is off in the hooks, so that `${v//\{project\}/...}` keeps `&` too.
+- The hooks remove each slash at the end of `MEMORIES_URL`. Before this change, `http://host/` gave `http://host//search`.
+
 ### Fixed (hooks and MCP server, finding 24)
 
 - Each hook curl call has `--connect-timeout 2`. Before this change, a host that dropped packets made each Stop, PreCompact, SubagentStop and SessionEnd hook wait 30 s, and each prompt wait about 6 s.

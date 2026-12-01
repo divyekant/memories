@@ -308,6 +308,11 @@ test_claude_memory_hooks.py::test_trusted_project_backends_file_resolves_only_me
 test_claude_memory_hooks.py::test_stop_hook_sends_the_user_message_and_each_reply_whole	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_stop_hook_sends_only_the_new_turn	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_failed_extract_goes_to_the_spool_and_is_sent_at_the_next_start	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_claude_code_hooks_send_client_and_session_headers	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_recall_prefix_keeps_ampersand_and_quote	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memories_url_trailing_slash_is_stripped	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_tool_observe_hook_is_removed	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_client_log_has_a_size_limit	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_admin_commands.py::TestAdminStats::test_stats	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_admin_commands.py::TestAdminHealth::test_health	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_admin_commands.py::TestAdminHealth::test_health_connection_error	client			tests a client with a fake server; parity/clients.py runs the client live

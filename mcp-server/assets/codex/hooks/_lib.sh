@@ -3,6 +3,25 @@
 
 MEMORIES_LOG="${MEMORIES_LOG:-$HOME/.config/memories/hook.log}"
 
+# Bash 5.2 puts the match in place of each & in a ${v//p/r} replacement.
+# Turn that off, so that a folder name with & stays as it is.
+shopt -u patsub_replacement 2>/dev/null || true
+
+# A slash at the end of MEMORIES_URL gives //search. Remove it here, once.
+if [ -n "${MEMORIES_URL:-}" ]; then MEMORIES_URL="${MEMORIES_URL%"${MEMORIES_URL##*[!/]}"}"; fi
+
+# Keep an append-only client file under a size limit (bytes, default 1 MiB).
+# Past the limit, keep the newest half, from the first full line.
+_cap_file() {
+  local f="$1" max="${2:-1048576}" size
+  [ -f "$f" ] || return 0
+  size=$(wc -c <"$f" 2>/dev/null) || return 0
+  [ "$((size))" -gt "$max" ] || return 0
+  tail -c "$((max / 2))" "$f" | sed '1d' >"$f.cap.$$" 2>/dev/null && mv "$f.cap.$$" "$f" 2>/dev/null
+  rm -f "$f.cap.$$" 2>/dev/null
+  return 0
+}
+
 # Private in-process binding for active project extraction.  This is populated
 # only when the extraction hook invokes _memories_project_context in its own
 # shell; it is deliberately absent from the emitted context JSON and hook
@@ -15,6 +34,7 @@ _log() {
   logdir=$(dirname "$MEMORIES_LOG")
   [ -d "$logdir" ] || mkdir -p "$logdir" 2>/dev/null || return 0
   echo "$(date -u +%FT%TZ) [$level] [${MEMORIES_HOOK_NAME:-unknown}] $msg" >> "$MEMORIES_LOG" 2>/dev/null
+  _cap_file "$MEMORIES_LOG"
 }
 
 _log_info() { _log "INFO" "$1"; }
@@ -41,6 +61,8 @@ _active_search_metrics_log() {
   if ! printf '%s\n' "$event_json" >> "$metrics_log" 2>/dev/null; then
     _log_warn "Active-search metrics log unavailable: cannot write $metrics_log"
   fi
+  # The metrics scripts read this file, so it keeps more than the hook log.
+  _cap_file "$metrics_log" 10485760
 }
 
 _hash_for_metrics() {

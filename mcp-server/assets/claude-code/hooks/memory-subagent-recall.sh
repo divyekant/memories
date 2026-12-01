@@ -134,7 +134,7 @@ for raw_prefix in "${prefix_templates[@]}"; do
     break
   fi
 
-  prefix=$(printf '%s' "$raw_prefix" | sed "s/{project}/$PROJECT/g")
+  prefix="${raw_prefix//\{project\}/$PROJECT}"
   query=$(query_for_agent_type "$AGENT_TYPE")
   limit=3
   case "$prefix" in

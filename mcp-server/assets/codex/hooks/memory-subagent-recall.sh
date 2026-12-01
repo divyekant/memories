@@ -68,7 +68,7 @@ for raw_prefix in "${prefix_templates[@]}"; do
   raw_prefix=$(printf '%s' "$raw_prefix" | xargs)
   [ -n "$raw_prefix" ] || continue
   [ "$(_hook_deadline_exhausted)" = "true" ] && break
-  PREFIX=$(printf '%s' "$raw_prefix" | sed "s/{project}/$PROJECT/g")
+  PREFIX="${raw_prefix//\{project\}/$PROJECT}"
   RESPONSE=$(_search_memories_multi "$QUERY" "$PREFIX" 3 "$MEMORIES_SUBAGENT_THRESHOLD") || true
   [ -n "$RESPONSE" ] && RAW_RESPONSES=$(printf '%s\n%s' "$RAW_RESPONSES" "$RESPONSE")
 done
