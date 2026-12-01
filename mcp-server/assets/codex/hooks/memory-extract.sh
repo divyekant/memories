@@ -2,7 +2,7 @@
 # memory-extract.sh — Stop hook (Codex)
 # Extracts facts from the conversation transcript.
 # Codex only gets ONE extraction opportunity (no PreCompact, no SessionEnd),
-# so we use elevated parameters matching CC SessionEnd levels.
+# so it sends each user and assistant text after its last Stop.
 # Codex Stop hook provides: stop_hook_active, transcript (JSONL array)
 
 MEMORIES_HOOK_NAME="memory-extract"
@@ -37,9 +37,8 @@ _exit_if_disabled 2>/dev/null || true
 MEMORIES_URL="${MEMORIES_URL:-http://localhost:8900}"
 MEMORIES_API_KEY="${MEMORIES_API_KEY:-}"
 
-# Elevated thresholds — compensates for single extraction opportunity
-TAIL_LINES="${MEMORIES_EXTRACT_TAIL_LINES:-500}"
-MSG_PAIRS="${MEMORIES_EXTRACT_MSG_PAIRS:-10}"
+# Size of one request, and the most requests for one Stop
+MAX_PARTS="${MEMORIES_EXTRACT_MAX_PARTS:-8}"
 MSG_CAP="${MEMORIES_EXTRACT_MSG_CAP:-8000}"
 
 INPUT=$(cat)
@@ -67,6 +66,7 @@ fi
 PROJECT_CONTEXT_ID=$(printf '%s' "$PROJECT_CONTEXT_JSON" | jq -r '.project_id // empty' 2>/dev/null || true)
 PROJECT_CONTEXT_PRINCIPAL=$(printf '%s' "$PROJECT_CONTEXT_JSON" | jq -r '.principal_id // empty' 2>/dev/null || true)
 TRANSCRIPT_PATH=$(echo "$INPUT" | jq -r '.transcript_path // empty')
+SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty')
 STOP_HOOK_ACTIVE=$(echo "$INPUT" | jq -r '.stop_hook_active // false')
 
 # Expand tilde if present
@@ -81,57 +81,40 @@ if PROJECT_SOURCE=$(_memories_project_extract_source "$PROJECT_CONTEXT_ACTIVE" "
 fi
 PROMOTION_CONTEXT_JSON=$(_memories_project_promotion_context "$PROJECT_CONTEXT_JSON" "$SOURCE" 2>/dev/null || true)
 
-MESSAGES=""
+# Send the spool of earlier failed requests in the background.
+_extract_spool_flush "$(_extract_spool_list)" </dev/null >/dev/null 2>&1 &
+disown 2>/dev/null || true
 
-# Try to read messages from transcript — flexible parsing handles both CC and Codex JSONL formats
+# Each user and assistant text after the last Stop of this session, whole, in
+# parts of at most MSG_CAP characters (finding 5). Hook-injected context items
+# are dropped, so recalled memories are never extracted again. The backend
+# applies the same hygiene defensively.
+PARTS='[]'
 if [ -n "$TRANSCRIPT_PATH" ] && [ -f "$TRANSCRIPT_PATH" ]; then
-  MESSAGES=$(tail -"$TAIL_LINES" "$TRANSCRIPT_PATH" 2>/dev/null | jq -sr --argjson pairs "$MSG_PAIRS" '
-    [
-      .[]
-      | select(
-          ((.type // .message.role // "") | tostring) as $r |
-          ($r == "user" or $r == "assistant")
-        )
-      | {
-          role: ((.type // .message.role // "") | tostring),
-          text: (
-            if (.message.content // null) != null then
-              if (.message.content | type) == "string" then .message.content
-              elif (.message.content | type) == "array" then [.message.content[] | select(.type == "text") | .text] | join(" ")
-              else ""
-              end
-            elif (.content // null) != null then
-              if (.content | type) == "string" then .content
-              elif (.content | type) == "array" then [.content[] | select(.type == "text") | .text] | join(" ")
-              else ""
-              end
-            elif ((.text // null) | type) == "string" then .text
-            else ""
-            end
-          )
-        }
-      | select(.text != "" and (.text | length) > 10)
-    ]
-    | .[-$pairs:]
-    | map(.role + ": " + (.text | .[0:2000]))
-    | join("\n\n")
-  ' 2>/dev/null) || { _log_warn "Transcript parse failed for $TRANSCRIPT_PATH"; true; }
+  PARTS=$(_memories_new_turn_parts "$TRANSCRIPT_PATH" "$SESSION_ID" "$MSG_CAP") \
+    || { _log_warn "Transcript parse failed for $TRANSCRIPT_PATH"; PARTS='[]'; }
 fi
 
-# Fallback to last_assistant_message if transcript read failed
-if [ -z "$MESSAGES" ] || [ "$MESSAGES" = "null" ]; then
-  MESSAGES=$(echo "$INPUT" | jq -r '.last_assistant_message // empty')
+# Fallback to last_assistant_message if the transcript gave no text
+if [ "$(printf '%s' "$PARTS" | jq 'length' 2>/dev/null || echo 0)" -eq 0 ]; then
+  PARTS=$(echo "$INPUT" | jq -c --argjson cap "$MSG_CAP" \
+    '(.last_assistant_message // "") as $m | [range(0; $m | length; $cap) | $m[.:. + $cap]]')
 fi
 
-if [ -z "$MESSAGES" ]; then
+N_PARTS=$(printf '%s' "$PARTS" | jq 'length')
+if [ "$N_PARTS" -eq 0 ]; then
   exit 0
 fi
+if [ "$N_PARTS" -gt "$MAX_PARTS" ]; then
+  _log_warn "Turn has $N_PARTS parts; sending the newest $MAX_PARTS"
+  PARTS=$(printf '%s' "$PARTS" | jq -c --argjson n "$MAX_PARTS" '.[-$n:]')
+fi
 
-# Cap at MSG_CAP chars
-MESSAGES="${MESSAGES:0:$MSG_CAP}"
+# No pre-filter — extraction runs unconditionally on every Stop event.
+# The extraction LLM (AUDN) decides what's worth keeping.
 
-# No signal keyword filter — every Codex stop should extract
+_log_info "Extracting from $PROJECT ($N_PARTS part(s), source=$SOURCE, stop_hook_active=$STOP_HOOK_ACTIVE)"
 
-_log_info "Extracting from $PROJECT (${#MESSAGES} chars, source=$SOURCE, stop_hook_active=$STOP_HOOK_ACTIVE)"
-
-_extract_multi "$MESSAGES" "$SOURCE" "stop" "$PROMOTION_CONTEXT_JSON"
+for i in $(seq 0 $((N_PARTS - 1))); do
+  _extract_multi "$(printf '%s' "$PARTS" | jq -r --argjson i "$i" '.[$i]')" "$SOURCE" "stop" "$PROMOTION_CONTEXT_JSON"
+done

@@ -268,9 +268,13 @@ Older or unparseable clients receive the five-event legacy profile:
 `context=pre_compact`, subagent stop extracts with `context=subagent_stop`,
 and `SessionEnd` enqueues one first-routed `context=session_end` request with a
 two-second max-time and no polling. Its hook timeout is exactly three seconds.
-The Codex Stop hook uses a larger window (500 tail lines, 10 message pairs,
-8000 characters, no signal filter) because it remains the single extraction
-boundary in the legacy profile.
+The Claude Code and Codex Stop hooks send each user and assistant text after
+the last Stop of the session, whole. The hook keeps a byte offset for each
+session in `~/.config/memories/extract-offsets/`. A long turn goes in 2 or
+more requests of at most 8,000 characters. If no backend takes a request
+(no reply, or HTTP 5xx, or 429/503 after the retries), the hook writes the
+request body to `~/.config/memories/spool/`. The next Stop hook sends the
+spool again. The spool file has no API key.
 
 The current approval policy is in `config.toml`: six read-only memory tools are
 auto-approved under the Memories MCP server, while mutating tools—including
@@ -509,6 +513,10 @@ OpenCode source-prefix policy searches exact project scopes: `opencode/{project}
 | `MEMORIES_SOURCE_PREFIXES` | client-specific | Retrieval prefixes for settings-based hooks. Defaults to `claude-code/{project},codex/{project},learning/{project},wip/{project}` for Claude/Cursor and `codex/{project},claude-code/{project},learning/{project},wip/{project}` under `~/.codex/hooks/memory`. OpenCode plugin recall uses `opencode/{project},claude-code/{project},codex/{project},learning/{project},wip/{project}`. |
 | `MEMORIES_EXTRACT_SOURCE` | client-specific | Extraction source for settings-based hooks. Defaults to `claude-code/{project}` for Claude/Cursor and `codex/{project}` under `~/.codex/hooks/memory`. OpenCode-authored extracted memories should use `opencode/{project}` when extraction is added. |
 | `MEMORIES_EXTRACT_RETRY_DELAYS` | `5 15 45 120` | Seconds between background retries when `/memory/extract` returns 429 or 503 (queue full). |
+| `MEMORIES_EXTRACT_MSG_CAP` | `8000` | Maximum characters in one Stop-hook request. A longer turn goes in 2 or more requests. |
+| `MEMORIES_EXTRACT_MAX_PARTS` | `8` | Maximum requests for one Stop. If a turn has more parts, the hook sends the newest parts and logs a warning. |
+| `MEMORIES_SPOOL_DIR` | `~/.config/memories/spool` | Folder for request bodies that no backend took. |
+| `MEMORIES_SPOOL_MAX_FILES` | `50` | Maximum spool files. The hook removes the oldest files above this limit, and files older than 7 days. |
 | `MEMORIES_SOURCE_PREFIX` | `codex` | Legacy notify-hook prefix used only by `memory-codex-notify.sh` |
 | `MEMORIES_SOURCE` | (empty) | Legacy notify-hook full source override used only by `memory-codex-notify.sh` |
 | `EXTRACT_PROVIDER` | (none) | `anthropic`, `openai`, `chatgpt-subscription`, `ollama`, or empty to disable |

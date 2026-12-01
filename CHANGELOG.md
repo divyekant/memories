@@ -12,6 +12,12 @@
 
 - A failed extraction no longer ends as `completed`. A provider failure, a reply cut at the token limit (`max_tokens`, `length`), or a job where every action fails makes the queue retry. After 3 tries the job is `failed` with the error. The usage row has an `error` column. Decision: `docs/decisions/2026-11-30-extract-failure-retry.md`.
 
+### Fixed (Stop hook)
+
+- The Stop hook sends each user and assistant text after the last Stop of the session, whole. Before this change, it sent only the last 4 texts, each cut at 2,000 characters, so a turn with many tool calls lost the user message. A long turn goes in 2 or more requests of at most 8,000 characters. `MEMORIES_EXTRACT_TAIL_LINES` and `MEMORIES_EXTRACT_MSG_PAIRS` are removed; `MEMORIES_EXTRACT_MAX_PARTS` (default 8) is new.
+- A request that no backend takes (no reply, HTTP 5xx, or 429/503 after the retries) goes to `~/.config/memories/spool/`. The next Stop hook sends it again. A resend after a timeout can run a second job for the same text.
+- The Codex Stop hook reads the Codex transcript (`response_item` messages). Before this change, it sent only `last_assistant_message`.
+
 ### Security
 
 - The hooks and the stdio MCP server read a project `.memories/backends.yaml` only when `~/.config/memories/trusted-projects` lists the project folder. Before this change, a cloned repository could send the API key and the transcripts to another host. A project file can use only `${MEMORIES_*}` variables. If you use a project file, add its folder to `trusted-projects`.

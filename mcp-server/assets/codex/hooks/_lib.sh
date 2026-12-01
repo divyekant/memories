@@ -1868,18 +1868,142 @@ _search_memories_multi() {
 
 # -- Multi-Backend Extract -------------------------------------------------
 
+# jq defs for the Stop hook (finding 5): one {role, text} for each user or
+# assistant entry of a Claude Code or a Codex transcript. Tool calls, tool
+# results and injected context (<system-reminder>, relays, the Codex
+# environment and AGENTS.md entries) give no entry.
+_MEMORIES_ENTRY_JQ='def entry_text($blocks):
+  ($blocks | if type == "string" then [{type: "text", text: .}] elif type == "array" then . else [] end)
+  | [ .[]
+      | if (.type == "text" or .type == "input_text" or .type == "output_text") then .text
+        elif .type == "tool_use" and ((.name // "") | test("__(reply|post_message)$")) then .input.text
+        else empty end
+      | strings
+      | select(test("^\\s*<(system-reminder|relay|project_claude_message|cross-session-message|environment_context|user_instructions|permissions)[\\s>]") | not)
+      | select(test("^\\s*# AGENTS\\.md instructions") | not) ]
+  | join(" ");
+def entry:
+  if .type == "response_item" and (.payload.type // "") == "message" then
+    {role: (.payload.role // ""), text: entry_text(.payload.content)}
+  elif .type == "user" or .type == "assistant" then
+    {role: .type, text: entry_text(.message.content // "")}
+  else empty end
+  | select((.role == "user" or .role == "assistant") and (.text | test("\\S")));'
+
+# Prints the new part of a session as a JSON array of texts, each of at most
+# $3 characters: each user and assistant text after the last call for the
+# session, whole. A text longer than $3 is split, never cut.
+_memories_new_turn_parts() {
+  local transcript="$1" session="$2" cap="${3:-8000}"
+  local dir="${MEMORIES_STATE_DIR:-$HOME/.config/memories}/extract-offsets"
+  local first_bytes="${MEMORIES_EXTRACT_FIRST_BYTES:-2000000}"
+  local key file size off=0 end tmp partial parts
+  [ -f "$transcript" ] || return 1
+  key=$(printf '%s' "${session:-$transcript}" | cksum | tr ' ' '-')
+  file="$dir/$key"
+  size=$(wc -c <"$transcript" | tr -d ' ')
+  if [ -f "$file" ]; then
+    off=$(cat "$file" 2>/dev/null || printf '0')
+    case "$off" in ''|*[!0-9]*) off=0 ;; esac
+    [ "$off" -le "$size" ] || off=0
+  elif [ "$size" -gt "$first_bytes" ]; then
+    # The first call of a session that started before this rule.
+    off=$((size - first_bytes))
+  fi
+  tmp=$(mktemp "${TMPDIR:-/tmp}/memories-turn.XXXXXX") || return 1
+  tail -c +"$((off + 1))" "$transcript" 2>/dev/null | head -c "$((size - off))" >"$tmp"
+  end=$size
+  # A line without its newline is still in progress: keep it for the next call.
+  if [ -s "$tmp" ] && [ "$(tail -c 1 "$tmp" | wc -l | tr -d ' ')" -eq 0 ]; then
+    partial=$(tail -n 1 "$tmp" | wc -c | tr -d ' ')
+    end=$((size - partial))
+  fi
+  parts=$(jq -Rnc --argjson cap "$cap" "$_MEMORIES_ENTRY_JQ"'
+    [inputs | fromjson? | entry | .role + ": " + .text]
+    | reduce (.[] | . as $m | range(0; $m | length; $cap) | $m[.:. + $cap]) as $p ([];
+        if length > 0 and ((.[-1] | length) + 2 + ($p | length)) <= $cap
+        then .[-1] += "\n\n" + $p else . + [$p] end)' <"$tmp" 2>/dev/null) || parts=""
+  rm -f "$tmp"
+  [ -n "$parts" ] || return 1
+  if (umask 077; mkdir -p "$dir") 2>/dev/null; then
+    printf '%s' "$end" >"$file.tmp.$$" && mv "$file.tmp.$$" "$file"
+    find "$dir" -type f -mtime +30 -delete 2>/dev/null || true
+  fi
+  printf '%s' "$parts"
+}
+
+# The spool keeps a request body that no backend took (finding 5). The file
+# has the URL and the body, never the key. The next Stop hook sends it again.
+_MEMORIES_SPOOL_DIR="${MEMORIES_SPOOL_DIR:-$HOME/.config/memories/spool}"
+
+_extract_spool_add() {
+  local url="$1" name="$2" body="$3" dir="$_MEMORIES_SPOOL_DIR" max="${MEMORIES_SPOOL_MAX_FILES:-50}" f n
+  (umask 077; mkdir -p "$dir") 2>/dev/null || return 1
+  f="$dir/$(date -u +%Y%m%d%H%M%S)-$$-$RANDOM.json"
+  (umask 077; jq -nc --arg u "$url" --arg n "$name" --argjson b "$body" '{url: $u, name: $n, body: $b}' >"$f.tmp") \
+    && mv "$f.tmp" "$f" || { rm -f "$f.tmp"; return 1; }
+  find "$dir" -name '*.json' -mtime +7 -delete 2>/dev/null || true
+  n=$(ls -1 "$dir" 2>/dev/null | grep -c '\.json$' || true)
+  if [ "$n" -gt "$max" ]; then
+    ls -1 "$dir" | grep '\.json$' | sort | head -n "$((n - max))" | while read -r old; do rm -f "$dir/$old"; done
+    _log_warn "Extract spool is full; removed the $((n - max)) oldest file(s)"
+  fi
+  _log_warn "Extract kept in the spool for backend $name"
+}
+
+# The spool files that exist now, oldest first.
+_extract_spool_list() {
+  local dir="$_MEMORIES_SPOOL_DIR"
+  [ -d "$dir" ] || return 0
+  # A claim older than 10 minutes is from a hook that stopped: free it.
+  find "$dir" -name '*.json.sending.*' -mmin +10 2>/dev/null | while read -r c; do mv "$c" "${c%.sending.*}"; done
+  ls -1 "$dir" 2>/dev/null | grep '\.json$' | sort | sed "s|^|$dir/|"
+}
+
+# Sends the spool files of $1 (one path on each line) again. A resend after a
+# timeout can run a second job for the same text; extraction then finds the
+# records of the first job.
+_extract_spool_flush() {
+  local list="${1:-}" backends f claim url name body backend status
+  [ -n "$list" ] || return 0
+  backends=$(_get_backends_for_op "extract" 2>/dev/null) || return 0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    claim="$f.sending.$$"
+    mv "$f" "$claim" 2>/dev/null || continue
+    url=$(jq -r '.url // empty' "$claim" 2>/dev/null || true)
+    name=$(jq -r '.name // "default"' "$claim" 2>/dev/null || true)
+    body=$(jq -c '.body' "$claim" 2>/dev/null || true)
+    backend=$(printf '%s' "$backends" | jq -c --arg u "$url" '[.[] | select(.url == $u)][0] // empty' 2>/dev/null || true)
+    if [ -z "$url" ] || [ -z "$body" ] || [ "$body" = "null" ]; then
+      rm -f "$claim"; continue
+    fi
+    if [ -z "$backend" ]; then
+      mv "$claim" "$f"; continue
+    fi
+    status=$(_extract_post "$url" "$(printf '%s' "$backend" | jq -r '.api_key // empty')" "$body" 30)
+    case "$status" in
+      2??) rm -f "$claim"; _log_info "Spooled extract sent to backend $name" ;;
+      000|429|5??) mv "$claim" "$f"; return 0 ;;
+      *) rm -f "$claim"; _log_error "Spooled extract refused by backend $name (HTTP $status)" ;;
+    esac
+  done <<<"$list"
+}
+
 _extract_multi() {
   local messages="$1"
   local source="$2"
   local context="${3:-stop}"
   local promotion_context="${4:-}"
 
-  local backends
+  local backends spool=1
   if [ -n "${_MEMORIES_PROJECT_BACKEND_SNAPSHOT:-}" ]; then
     # Active project extraction must use the exact backend and credential that
     # authenticated the project context.  Do not rediscover routing after
     # /api/keys/me; a changed config must not reroute or change credentials.
     backends=$(printf '%s' "$_MEMORIES_PROJECT_BACKEND_SNAPSHOT" | jq -c '[.]')
+    # A body bound to the project credential never goes to the spool.
+    spool=0
     # Do not retain the credential beyond the one extraction routing decision.
     _MEMORIES_PROJECT_BACKEND_SNAPSHOT=""
   elif [ "${PROJECT_CONTEXT_ACTIVE:-false}" = "true" ]; then
@@ -1927,8 +2051,12 @@ _extract_multi() {
         # The extract queue is full. Retry later in the background, so the
         # hook does not hold the session and the job is not dropped.
         _log_warn "Extract queue full on backend $name (HTTP $status); retrying in the background"
-        _extract_retry_later "$url" "$key" "$body" "$name" </dev/null >/dev/null 2>&1 &
+        _extract_retry_later "$url" "$key" "$body" "$name" "$spool" </dev/null >/dev/null 2>&1 &
         disown 2>/dev/null || true
+        ;;
+      000|5??)
+        _log_error "Extract failed for backend $name (HTTP $status)"
+        if [ "$spool" = 1 ]; then _extract_spool_add "$url" "$name" "$body" || true; fi
         ;;
       *) _log_error "Extract failed for backend $name (HTTP $status)" ;;
     esac
@@ -1948,7 +2076,7 @@ _extract_post() {
 _MEMORIES_EXTRACT_RETRY_DELAYS="${MEMORIES_EXTRACT_RETRY_DELAYS:-5 15 45 120}"
 
 _extract_retry_later() {
-  local url="$1" key="$2" body="$3" name="$4" delay status=""
+  local url="$1" key="$2" body="$3" name="$4" spool="${5:-0}" delay status=""
   for delay in $_MEMORIES_EXTRACT_RETRY_DELAYS; do
     sleep "$delay"
     status=$(_extract_post "$url" "$key" "$body" 30)
@@ -1959,5 +2087,8 @@ _extract_retry_later() {
     esac
   done
   _log_error "Extract failed for backend $name after retries (HTTP $status)"
+  case "$status" in
+    000|429|5??) if [ "$spool" = 1 ]; then _extract_spool_add "$url" "$name" "$body" || true; fi ;;
+  esac
   return 1
 }

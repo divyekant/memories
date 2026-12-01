@@ -6373,3 +6373,106 @@ def test_trusted_project_backends_file_resolves_only_memories_variables(tmp_path
     assert result.returncode == 0, result.stderr
     assert any("one.example" in str(c["url"]) for c in calls)
     assert "leaked-value" not in json.dumps(calls)
+
+
+# -- Finding 5 (2026-11-30): the Stop hook sends the whole turn and keeps a failed send.
+
+def _turn_lines(shape: str, role: str, text: str) -> list[dict[str, object]]:
+    if shape == "codex":
+        kind = "input_text" if role == "user" else "output_text"
+        return [{"type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}}]
+    return [{"type": role, "message": {"role": role, "content": [{"type": "text", "text": text}]}}]
+
+
+def _tool_lines(shape: str, n: int) -> list[dict[str, object]]:
+    if shape == "codex":
+        return [
+            {"type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": "{}", "call_id": f"c{n}"}},
+            {"type": "response_item", "payload": {"type": "function_call_output", "call_id": f"c{n}", "output": "x" * 300}},
+        ]
+    return [
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"t{n}", "name": "Bash", "input": {"command": "ls"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{n}", "content": "x" * 300}]}},
+    ]
+
+
+def _write_turn(path: Path, shape: str, user: str, replies: list[str], tools: int) -> None:
+    lines = _turn_lines(shape, "user", user)
+    for i in range(tools):
+        lines += _tool_lines(shape, i)
+        if i < len(replies):
+            lines += _turn_lines(shape, "assistant", replies[i])
+    for r in replies[tools:]:
+        lines += _turn_lines(shape, "assistant", r)
+    with path.open("a") as f:
+        f.write("".join(json.dumps(line) + "\n" for line in lines))
+
+
+def _sent_text(calls: list[dict[str, object]]) -> str:
+    return "\n".join(str(c["body"]["messages"]) for c in calls if str(c["url"]).endswith("/memory/extract"))
+
+
+@pytest.mark.parametrize("hooks_dir", [HOOKS_DIR, CODEX_HOOKS_DIR], ids=["claude", "codex"])
+def test_stop_hook_sends_the_user_message_and_each_reply_whole(tmp_path: Path, hooks_dir: Path) -> None:
+    shape = "codex" if hooks_dir == CODEX_HOOKS_DIR else "claude"
+    transcript = tmp_path / "t.jsonl"
+    replies = [f"Reply {i}: " + ("detail " * 300) + f"end of reply {i}." for i in range(6)]
+    _write_turn(transcript, shape, "Use pnpm, and keep the 7-day backup rule for the droplet.", replies, 15)
+    payload = {"cwd": "/Users/example/memories", "session_id": "s1", "transcript_path": str(transcript)}
+    result, calls, _ = _run_hook(
+        hooks_dir / "memory-extract.sh", tmp_path, payload,
+        [{"url_suffix": "/memory/extract", "response": {"job_id": "j"}}],
+    )
+    assert result.returncode == 0, result.stderr
+    sent = _sent_text(calls)
+    assert "Use pnpm, and keep the 7-day backup rule for the droplet." in sent
+    for i in range(6):
+        assert f"end of reply {i}." in sent
+    bodies = [c["body"]["messages"] for c in calls if str(c["url"]).endswith("/memory/extract")]
+    assert len(bodies) >= 2 and all(len(b) <= 8000 for b in bodies)
+
+
+@pytest.mark.parametrize("hooks_dir", [HOOKS_DIR, CODEX_HOOKS_DIR], ids=["claude", "codex"])
+def test_stop_hook_sends_only_the_new_turn(tmp_path: Path, hooks_dir: Path) -> None:
+    shape = "codex" if hooks_dir == CODEX_HOOKS_DIR else "claude"
+    transcript = tmp_path / "t.jsonl"
+    _write_turn(transcript, shape, "First question about the backup rule.", ["First answer about backups."], 1)
+    payload = {"cwd": "/Users/example/memories", "session_id": "s2", "transcript_path": str(transcript)}
+    ok = [{"url_suffix": "/memory/extract", "response": {"job_id": "j"}}]
+    _run_hook(hooks_dir / "memory-extract.sh", tmp_path, payload, ok)
+    _write_turn(transcript, shape, "ok", ["Second answer about the encoder."], 1)
+    (tmp_path / "curl-calls.jsonl").unlink()
+    result, calls, _ = _run_hook(hooks_dir / "memory-extract.sh", tmp_path, payload, ok)
+    assert result.returncode == 0, result.stderr
+    sent = _sent_text(calls)
+    assert "Second answer about the encoder." in sent and "user: ok" in sent
+    assert "First answer about backups." not in sent
+
+
+@pytest.mark.parametrize("hooks_dir", [HOOKS_DIR, CODEX_HOOKS_DIR], ids=["claude", "codex"])
+def test_failed_extract_goes_to_the_spool_and_is_sent_at_the_next_start(tmp_path: Path, hooks_dir: Path) -> None:
+    shape = "codex" if hooks_dir == CODEX_HOOKS_DIR else "claude"
+    transcript = tmp_path / "t.jsonl"
+    _write_turn(transcript, shape, "Keep the spool rule.", ["The spool keeps a failed send."], 0)
+    payload = {"cwd": "/Users/example/memories", "session_id": "s3", "transcript_path": str(transcript)}
+    result, _, home = _run_hook(
+        hooks_dir / "memory-extract.sh", tmp_path, payload,
+        [{"url_suffix": "/memory/extract", "status": 500, "response": {"detail": "boom"}}],
+    )
+    assert result.returncode == 0, result.stderr
+    spool = home / ".config" / "memories" / "spool"
+    files = list(spool.glob("*.json"))
+    assert len(files) == 1
+    assert "The spool keeps a failed send." in json.loads(files[0].read_text())["body"]["messages"]
+    assert "test-key" not in files[0].read_text()
+
+    _write_turn(transcript, shape, "Next turn.", ["Next answer."], 0)
+    (tmp_path / "curl-calls.jsonl").unlink()
+    _run_hook(hooks_dir / "memory-extract.sh", tmp_path, payload, [{"url_suffix": "/memory/extract", "response": {"job_id": "j"}}])
+    deadline = time.time() + 10
+    while list(spool.glob("*.json*")) and time.time() < deadline:
+        time.sleep(0.1)
+    assert not list(spool.glob("*.json*"))
+    calls = [json.loads(x) for x in (tmp_path / "curl-calls.jsonl").read_text().splitlines()]
+    assert "The spool keeps a failed send." in _sent_text(calls)
+    assert "Next answer." in _sent_text(calls)
