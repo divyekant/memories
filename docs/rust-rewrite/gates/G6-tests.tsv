@@ -320,6 +320,7 @@ test_claude_memory_hooks.py::test_memory_query_injected_record_keeps_a_size_limi
 test_claude_memory_hooks.py::test_memory_guard_blocks_only_the_memory_md_that_memories_owns	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_auto_memory_dir_matches_the_claude_code_folder_name	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_memory_recall_and_rehydrate_use_the_same_memory_folder	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memory_query_record_resets_at_session_start_compact	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_admin_commands.py::TestAdminStats::test_stats	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_admin_commands.py::TestAdminHealth::test_health	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_admin_commands.py::TestAdminHealth::test_health_connection_error	client			tests a client with a fake server; parity/clients.py runs the client live

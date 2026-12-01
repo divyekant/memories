@@ -38,6 +38,10 @@ fi
 INPUT=$(cat)
 CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // .workspace_roots[0] // empty')
 _exit_if_disabled "$CWD" 2>/dev/null || true
+# After a compaction the earlier injected text is gone: reset the record (finding 17).
+if [ "$(printf '%s' "$INPUT" | jq -r '.source // empty' 2>/dev/null)" = "compact" ] && declare -F _memories_reset_injected >/dev/null; then
+  _memories_reset_injected "$(printf '%s' "$INPUT" | jq -r '.session_id // .sessionId // empty' 2>/dev/null || true)" 2>/dev/null || true
+fi
 
 # Bound the full SessionStart hook, not just individual curl calls.
 _hook_deadline_init

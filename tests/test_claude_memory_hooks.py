@@ -6826,3 +6826,19 @@ def test_memory_recall_and_rehydrate_use_the_same_memory_folder(tmp_path: Path) 
     assert "## Synced from Memories (post-compaction)" in text
     assert "candidate memory id=77" in text
     assert [f.name for f in (home / ".claude" / "projects").iterdir()] == ["-Users-example-memories"]
+
+
+@_BOTH_COPIES
+def test_memory_query_record_resets_at_session_start_compact(hooks_dir: Path, tmp_path: Path) -> None:
+    assert _REPEAT_TEXT in _query_ctx(hooks_dir, tmp_path, "s-start")
+    assert _REPEAT_TEXT not in _query_ctx(hooks_dir, tmp_path, "s-start")
+
+    resume = {"session_id": "s-start", "cwd": "/Users/example/memories", "hook_event_name": "SessionStart", "source": "resume"}
+    result, _, _ = _run_hook(hooks_dir / "memory-recall.sh", tmp_path, resume, [])
+    assert result.returncode == 0, result.stderr
+    assert _REPEAT_TEXT not in _query_ctx(hooks_dir, tmp_path, "s-start")
+
+    compact = {**resume, "source": "compact"}
+    result, _, _ = _run_hook(hooks_dir / "memory-recall.sh", tmp_path, compact, [])
+    assert result.returncode == 0, result.stderr
+    assert _REPEAT_TEXT in _query_ctx(hooks_dir, tmp_path, "s-start")

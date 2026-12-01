@@ -5,7 +5,7 @@
 ### Fixed (hooks, finding 17 part 1)
 
 - The prompt hook `memory-query.sh` gives each memory as text once in a session. A memory that the session got before is removed from the results. If all results are repeats, the hook gives the note for no candidates and does not run one more search. A pointer line (active search) does not count.
-- The record is one file for each session in `~/.config/memories/injected/` (folder mode 0700, file mode 0600, the newest 500 ids). The hooks remove a record older than 7 days. The PostCompact hook removes the record of the session, because the earlier text left the context.
+- The record is one file for each session in `~/.config/memories/injected/` (folder mode 0700, file mode 0600, the newest 500 ids). The hooks remove a record older than 7 days. The PostCompact hook and the SessionStart hook with source `compact` remove the record of the session, because the earlier text left the context.
 
 ### Fixed (hooks, finding 31 parts 1 and 2)
 
