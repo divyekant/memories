@@ -56,6 +56,7 @@
 - `docs/rust-rewrite/search-routes.md` says that search uses the feedback scores, writes the usage rows and keeps the link graph.
 - `docs/rust-rewrite/configuration.md` and `config.rs` list `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `METRICS_HISTORY_INTERVAL_SEC`, `METRICS_HISTORY_DAYS`, `MEMORIES_KEYWORD_REFRESH_CHECK_SEC` and `MEMORIES_KEYWORD_REFRESH_MIN_GAP_SEC`.
 - The release-process decision of 2026-06-10 is marked superseded: a PR goes into `main`, not into `develop`.
+- The release steps (`docs/rust-rewrite/cutover-runbook.md`) have a new step: each `memories-mcp` release changes the pin `MEMORIES_MCP_V` in `claude-cloud-setup/build.sh`. The cloud setup no longer runs an unpinned `npx memories-mcp`.
 
 ## [6.0.0] - 2026-11-24
 

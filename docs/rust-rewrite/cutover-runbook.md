@@ -125,8 +125,14 @@ Steps:
    `claude plugin update memories@dk-marketplace`. The hooks show "Backend
    Update Available" until the client has `BACKEND_VERSION` 6.0.0.
 
+8. After the npm package is 2 days old, change the pin `MEMORIES_MCP_V` in
+   `build.sh` of `divyekant/claude-cloud-setup` to the new version. Then
+   rebuild and publish the cloud setup on the Mac (`./build.sh --publish`).
+   Do this step at each `memories-mcp` release, also a patch release.
+
 Cloud sessions install `memories-mcp` from npm with a release-age rule of
-2 days. They get 6.0.0 about 2 days after step 5.
+2 days. The snapshot build installs only the pinned version, so a cloud
+session gets a new version only after step 8.
 
 ### Rollback release
 
