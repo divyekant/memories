@@ -48,6 +48,9 @@ pub const DEFAULT_IDENTICAL_THRESHOLD: f64 = 0.97;
 /// Points in one upsert call (`_chunk_size`).
 const CHUNK: usize = 100;
 /// A batch delete of more IDs than this makes a snapshot first.
+/// The count of safety snapshots (bulk delete, dedupe, reembed) that stay.
+pub const SAFETY_SNAPSHOTS: usize = 3;
+
 const SNAPSHOT_OVER: usize = 10;
 
 #[derive(Debug, thiserror::Error)]
@@ -986,6 +989,8 @@ impl Writer {
     }
 
     /// `_snapshot_before_delete`: a Qdrant snapshot and a manifest entry.
+    /// Only the newest [`SAFETY_SNAPSHOTS`] safety snapshots stay (finding 19);
+    /// a manual snapshot stays until an admin deletes it.
     pub async fn snapshot(&self, reason: &str) -> Result<String> {
         let name = self.e().store.create_snapshot().await?;
         let count = self.e().store.count(None).await?;
@@ -999,10 +1004,47 @@ impl Writer {
         };
         entries.push(json!({"name": name, "reason": reason,
                             "timestamp": now(), "point_count": count}));
+        let safety: Vec<usize> = (0..entries.len())
+            .filter(|&i| entries[i]["reason"] != "manual")
+            .collect();
+        let old = &safety[..safety.len().saturating_sub(SAFETY_SNAPSHOTS)];
+        // Qdrant names a snapshot by the second: an old entry can share the
+        // file of a kept entry.
+        let kept: HashSet<&str> = (0..entries.len())
+            .filter(|i| !old.contains(i))
+            .filter_map(|i| entries[i]["name"].as_str())
+            .collect();
+        let mut gone = HashSet::new();
+        for &i in old {
+            let n = entries[i]["name"].as_str().unwrap_or_default();
+            if kept.contains(n) {
+                gone.insert(i);
+                continue;
+            }
+            match self.e().store.delete_snapshot(n).await {
+                Ok(()) => {
+                    gone.insert(i);
+                }
+                // The file is not there (for example, a new Qdrant container).
+                Err(e) if e.to_string().contains("HTTP 404") => {
+                    gone.insert(i);
+                }
+                Err(e) => tracing::warn!(error = %e, snapshot = n, "an old snapshot stays"),
+            }
+        }
+        let entries: Vec<Value> = entries
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !gone.contains(i))
+            .map(|(_, e)| e)
+            .collect();
+        // A cut manifest would stop each later bulk delete: write, then rename.
+        let tmp = dir.join("manifest.json.tmp");
         std::fs::write(
-            &path,
+            &tmp,
             serde_json::to_vec(&entries).map_err(std::io::Error::other)?,
         )?;
+        std::fs::rename(&tmp, &path)?;
         Ok(name)
     }
 }
