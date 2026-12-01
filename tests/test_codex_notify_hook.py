@@ -29,6 +29,8 @@ set -euo pipefail
 for arg in "$@"; do
   printf '%s\n' "$arg" >> "$FAKE_CURL_ARGS"
 done
+# Headers from stdin (-H @-) go in the same log, after the arguments.
+case " $* " in *" @- "*) cat >> "$FAKE_CURL_ARGS" ;; esac
 
 body=""
 while [ "$#" -gt 0 ]; do

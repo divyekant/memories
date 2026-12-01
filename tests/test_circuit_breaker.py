@@ -83,6 +83,7 @@ class TestBreakerWiring:
             f"printf '%s' '{body}'\n"
             "for arg in \"$@\"; do\n"
             '  case "$arg" in *"%{http_code}"*) printf "\\n200";; esac\n'
+            '  case "$arg" in *"%{time_connect}"*) printf "\\n0.000100";; esac\n'
             "done\n"
             "exit 0\n"
         )

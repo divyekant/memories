@@ -684,6 +684,8 @@ export async function resolveProjectContext(options = {}) {
 
 // -- Server factory -----------------------------------------------------------
 
+const BACKEND_TIMEOUT_MS = 15000;
+
 export function buildServer({ url, apiKey, client, fetchImpl, skipFileConfig = false, version, cwd = process.cwd() } = {}) {
   const fetchFn = fetchImpl || fetch;
   const projectDeclaration = loadProjectDeclaration(cwd);
@@ -729,7 +731,13 @@ export function buildServer({ url, apiKey, client, fetchImpl, skipFileConfig = f
     if (sessionId) headers["X-Memories-Session-Id"] = sessionId;
     // redirect:"manual" — following a 301/302 re-issues POST as GET (fetch spec),
     // which the POST-only backend rejects with an opaque 405. Fail loudly instead.
-    const response = await fetchFn(fullUrl, { ...options, headers: { ...headers, ...options.headers }, redirect: "manual" });
+    // A backend that does not answer must not hang the tool call.
+    const response = await fetchFn(fullUrl, {
+      signal: AbortSignal.timeout(BACKEND_TIMEOUT_MS),
+      ...options,
+      headers: { ...headers, ...options.headers },
+      redirect: "manual",
+    });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("location") || "unknown";
       throw new Error(

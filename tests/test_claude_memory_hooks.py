@@ -289,7 +289,12 @@ for arg in "$@"; do
     continue
   fi
   if [ "$pending_header" -eq 1 ]; then
-    headers+=("$arg")
+    if [ "$arg" = "@-" ]; then
+      # Headers from stdin, one for each line, as real curl reads them.
+      while IFS= read -r line; do headers+=("$line"); done
+    else
+      headers+=("$arg")
+    fi
     pending_header=0
     continue
   fi
@@ -356,6 +361,9 @@ if [[ "$url" == */search/batch ]] && \
   case "$write_out" in
     *'%{http_code}'*) printf '\n%s' "$batch_status" ;;
   esac
+  case "$write_out" in
+    *'%{time_connect}'*) printf '\n0.000100' ;;
+  esac
   exit 0
 fi
 
@@ -377,6 +385,7 @@ jq -nc --arg url "$url" --argjson body "$body" --argjson headers "$headers_json"
 #                      response, for bounded-time lifecycle tests.
 # fail: true on the winning rule simulates a connection failure — no output,
 # nonzero exit — for real per-host failure, not just a canned error body.
+# fail: "connect_timeout" simulates a host that drops packets (exit 28, no connect).
 delay_seconds=$(jq -r --arg url "$url" --argjson body "$body" '
   ([
     .[]
@@ -412,6 +421,12 @@ fail_flag=$(jq -r --arg url "$url" --argjson body "$body" '
 
 if [ "$fail_flag" = "true" ]; then
   exit 7
+fi
+if [ "$fail_flag" = "connect_timeout" ]; then
+  # No connection: real curl writes http_code 000 and time_connect 0.
+  case "$write_out" in *'%{http_code}'*) printf '\n000' ;; esac
+  case "$write_out" in *'%{time_connect}'*) printf '\n0.000000' ;; esac
+  exit 28
 fi
 
 response_body=$(jq -c --arg url "$url" --argjson body "$body" '
@@ -473,6 +488,9 @@ case "$write_out" in
   *'%{http_code}'*)
     printf '\\n%s' "$status_code"
     ;;
+esac
+case "$write_out" in
+  *'%{time_connect}'*) printf '\\n0.000100' ;;
 esac
 """
     )
@@ -2613,7 +2631,7 @@ def test_active_extraction_reuses_authenticated_backend_and_credential_binding(
         "url=\"\" body=\"\" header=\"\" pending=\"\"\n"
         "for arg in \"$@\"; do\n"
         "  if [ -n \"$pending\" ]; then\n"
-        "    if [ \"$pending\" = header ]; then header=\"$arg\"; else body=\"$arg\"; fi\n"
+        "    if [ \"$pending\" = header ]; then header=\"$arg\"; [ \"$arg\" != @- ] || header=$(cat); else body=\"$arg\"; fi\n"
         "    pending=\"\"\n"
         "    continue\n"
         "  fi\n"
@@ -5992,12 +6010,117 @@ def test_timeout_never_trips_the_breaker(lib_eval: str) -> None:
     server save opened a 60 s breaker shared by every session, and new
     sessions then reported "not reachable" for a healthy server."""
     run = _lib_eval if lib_eval == "claude" else _codex_lib_eval
-    for budget in ("4", "3.0", "0.54"):
-        r = run(f'_should_trip_breaker 28 {budget} 4 && echo TRIP || echo NOTRIP')
-        assert r.stdout.strip() == "NOTRIP", f"budget={budget}: {r.stderr}"
+    # The second argument is curl's %{time_connect}: above 0 means connected.
+    for connect_time in ("", "0.000412", "0.1"):
+        r = run(f'_should_trip_breaker 28 "{connect_time}" && echo TRIP || echo NOTRIP')
+        assert r.stdout.strip() == "NOTRIP", f"time_connect={connect_time}: {r.stderr}"
     for rc in (6, 7, 22, 35, 52):
-        r = run(f'_should_trip_breaker {rc} 4 4 && echo TRIP || echo NOTRIP')
+        r = run(f'_should_trip_breaker {rc} 0.000412 && echo TRIP || echo NOTRIP')
         assert r.stdout.strip() == "TRIP", f"rc={rc}: {r.stderr}"
+
+
+@pytest.mark.parametrize("lib_eval", ["claude", "codex"])
+def test_connect_timeout_trips_the_breaker(lib_eval: str) -> None:
+    """A timeout before the connect (time_connect 0) means no connection."""
+    run = _lib_eval if lib_eval == "claude" else _codex_lib_eval
+    r = run('_should_trip_breaker 28 0.000000 && echo TRIP || echo NOTRIP')
+    assert r.stdout.strip() == "TRIP", r.stderr
+
+
+@pytest.mark.parametrize("hooks_dir", [HOOKS_DIR, CODEX_HOOKS_DIR], ids=["claude", "codex"])
+def test_every_hook_curl_call_has_a_connect_timeout(hooks_dir: Path) -> None:
+    """A host that drops packets must cost 2 s, not the whole --max-time."""
+    missing = []
+    for script in sorted(hooks_dir.glob("*.sh")):
+        for n, line in enumerate(script.read_text().splitlines(), 1):
+            code = line.split("#", 1)[0]
+            if re.search(r"(^|[\s($!])curl\s", code) and "--connect-timeout 2" not in code:
+                missing.append(f"{script.name}:{n}")
+    assert not missing, missing
+
+
+@pytest.mark.parametrize("hooks_dir", [HOOKS_DIR, CODEX_HOOKS_DIR], ids=["claude", "codex"])
+def test_api_key_is_not_in_the_curl_arguments(tmp_path: Path, hooks_dir: Path) -> None:
+    """Other users can read a process's argv (ps). The key goes on stdin."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    argv_log = tmp_path / "argv.log"
+    (bin_dir / "curl").write_text(
+        "#!/usr/bin/env bash\n"
+        f"printf '%s\\n' \"$@\" >> '{argv_log}'\n"
+        f"cat >> '{argv_log}.stdin'\n"
+        "printf '%s\\n200\\n0.000100' '{\"results\":[],\"count\":0}'\n"
+    )
+    (bin_dir / "curl").chmod(0o755)
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "MEMORIES_URL": "http://127.0.0.1:9999",
+        "MEMORIES_API_KEY": "argv-secret-key",
+        "MEMORIES_ENV_FILE": str(tmp_path / "missing-env"),
+    }
+    lib = hooks_dir / "_lib.sh"
+    r = subprocess.run(
+        ["bash", "-c", f'MEMORIES_HOOK_NAME=test; . "{lib}" >/dev/null 2>&1; '
+         '_search_memories_multi "query" "" 3 0.4 >/dev/null; _extract_post http://127.0.0.1:9999 "$MEMORIES_API_KEY" "{}" 2'],
+        capture_output=True, text=True, env=env, timeout=20,
+    )
+    assert argv_log.exists(), r.stderr
+    assert "argv-secret-key" not in argv_log.read_text()
+    assert "@-" in argv_log.read_text()
+    assert "X-API-Key: argv-secret-key" in Path(f"{argv_log}.stdin").read_text()
+
+
+def _full_backlog_listener() -> tuple[socket.socket, list[socket.socket]]:
+    """A port that takes no new connection: the SYN gets no answer."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(0)
+    fill = []
+    for _ in range(3):
+        c = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        c.setblocking(False)
+        try:
+            c.connect(sock.getsockname())
+        except BlockingIOError:
+            pass
+        fill.append(c)
+    time.sleep(0.2)
+    return sock, fill
+
+
+@pytest.mark.parametrize("hooks_dir", [HOOKS_DIR, CODEX_HOOKS_DIR], ids=["claude", "codex"])
+def test_health_probe_connect_timeout_opens_the_breaker(tmp_path: Path, hooks_dir: Path) -> None:
+    """Real curl, real socket: a host that takes no connection is down."""
+    sock, fill = _full_backlog_listener()
+    port = sock.getsockname()[1]
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "MEMORIES_URL": f"http://127.0.0.1:{port}",
+        "MEMORIES_API_KEY": "test-key",
+        "MEMORIES_ENV_FILE": str(tmp_path / "missing-env"),
+        "NO_PROXY": "*",
+        "no_proxy": "*",
+    }
+    lib = hooks_dir / "_lib.sh"
+    start = time.monotonic()
+    try:
+        r = subprocess.run(
+            ["bash", "-c", f'MEMORIES_HOOK_NAME=test; . "{lib}" >/dev/null 2>&1; '
+             '_health_check; echo "rc=$?"; _breaker_open default && echo OPEN || echo CLOSED'],
+            capture_output=True, text=True, env=env, timeout=20,
+        )
+    finally:
+        for c in fill:
+            c.close()
+        sock.close()
+    elapsed = time.monotonic() - start
+    assert r.stdout.split() == ["rc=1", "OPEN"], (r.stdout, r.stderr)
+    assert elapsed < 4, elapsed
 
 
 def test_session_start_health_timeout_is_not_reported_unreachable(tmp_path: Path) -> None:
@@ -6018,6 +6141,20 @@ def test_session_start_connection_failure_is_reported_unreachable(tmp_path: Path
 
     assert result.returncode == 0, result.stderr
     assert "not reachable" in json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert (home_dir / ".config" / "memories" / "backend-down").exists()
+
+
+def test_prompt_search_connect_timeout_reports_down(tmp_path: Path) -> None:
+    cache = tmp_path / "backend-version.json"
+    cache.write_text(json.dumps({"url": "http://127.0.0.1:9999", "version": "5.18.0", "checked_at": int(time.time())}))
+    responses = [{"url_suffix": "/search/batch", "fail": "connect_timeout"}]
+    payload = {"cwd": "/Users/example/memories", "prompt": "explain how the extraction worker retries failed jobs"}
+    result, _, home_dir = _run_hook(
+        QUERY_SCRIPT, tmp_path, payload, responses=responses,
+        extra_env={"MEMORIES_BACKEND_VERSION_CACHE": str(cache)},
+    )
+
+    assert result.returncode == 0, result.stderr
     assert (home_dir / ".config" / "memories" / "backend-down").exists()
 
 

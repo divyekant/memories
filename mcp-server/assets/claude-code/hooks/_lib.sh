@@ -753,9 +753,9 @@ _memories_project_context() {
     }
   fi
   if [ -n "$key" ]; then
-    response=$(curl -sS --max-time "$call_budget" -H "X-API-Key: $key" -w $'\n%{http_code}' "${url%/}/api/keys/me" 2>/dev/null) || response=""
+    response=$(curl -sS --connect-timeout 2 --max-time "$call_budget" -H @- <<<"X-API-Key: $key" -w $'\n%{http_code}' "${url%/}/api/keys/me" 2>/dev/null) || response=""
   else
-    response=$(curl -sS --max-time "$call_budget" -w $'\n%{http_code}' "${url%/}/api/keys/me" 2>/dev/null) || response=""
+    response=$(curl -sS --connect-timeout 2 --max-time "$call_budget" -w $'\n%{http_code}' "${url%/}/api/keys/me" 2>/dev/null) || response=""
   fi
   http_status=$(printf '%s\n' "$response" | tail -n 1)
   body=$(printf '%s\n' "$response" | sed '$d')
@@ -1373,14 +1373,16 @@ _breaker_reset() {
 
 # Should a failed call be recorded against the backend? Returns 0 to trip.
 #
-# A timeout (curl exit 28) means the backend is slow, not down: a server that
-# is busy with a long write answers late, but it answers. A trip on a timeout
-# marked a healthy backend down for the whole cooldown, for every session that
-# shares the breaker file. Only a failed connection, a TLS failure, or an HTTP
-# error is evidence of an outage. The budget and cap arguments are kept for
-# callers and are not used.
+# Arguments: the curl exit code, and curl's %{time_connect} when the caller has it.
+# A timeout (curl exit 28) after the connect means the backend is slow, not
+# down: a trip on a slow reply marked a healthy backend down for the whole
+# cooldown, for every session that shares the breaker file (removed in 5.19.0).
+# A timeout with time_connect 0 means no connection was made (the host drops
+# packets), so it trips. A failed connection, a TLS failure, or an HTTP error
+# also trips.
 _should_trip_breaker() {
-  [ "$1" != "28" ]
+  [ "$1" != "28" ] && return 0
+  [[ "${2:-}" =~ ^[0.]+$ ]]
 }
 
 # Health check — returns 0 if the ROUTED search backend set has at least
@@ -1460,12 +1462,14 @@ _health_check() {
     # Probe even when the breaker is open: a session start must report what
     # it measured, not a trip that another session made.
     (
-      curl -sf --max-time "$probe_budget" "$url/health" >/dev/null 2>&1
+      connect_time=$(curl -sf --connect-timeout 2 --max-time "$probe_budget" -o /dev/null \
+        -w '\n%{time_connect}' "$url/health" 2>/dev/null)
       probe_rc=$?
+      connect_time="${connect_time##*$'\n'}"
       if [ "$probe_rc" -eq 0 ]; then
         _breaker_reset "$name"
         : > "$tmpdir/up_${safe}"
-      elif ! _should_trip_breaker "$probe_rc"; then
+      elif ! _should_trip_breaker "$probe_rc" "$connect_time"; then
         # Slow, not down: count it as up and leave the breaker as it is.
         _log_warn "Memories backend '$name' health probe timed out; treating it as slow"
         : > "$tmpdir/up_${safe}"
@@ -1916,12 +1920,14 @@ _search_memories_multi() {
     # (credential problem, backend reachable) apart from a connection failure
     # (backend unreachable). -w appends the status code after the body so we can
     # branch on it without a second round-trip.
-    local raw curl_rc status out
-    raw=$(curl -s --max-time "$call_budget" -w '\n%{http_code}' -X POST "$url/search" \
+    local raw curl_rc status out connect_time
+    raw=$(curl -s --connect-timeout 2 --max-time "$call_budget" -w '\n%{http_code}\n%{time_connect}' -X POST "$url/search" \
       -H "Content-Type: application/json" \
-      -H "X-API-Key: $key" \
+      -H @- <<<"X-API-Key: $key" \
       -d "$body" 2>/dev/null)
     curl_rc=$?
+    connect_time="${raw##*$'\n'}"
+    raw="${raw%$'\n'*}"
     status="${raw##*$'\n'}"
     out="${raw%$'\n'*}"
     if [ $curl_rc -eq 0 ] && [ -n "$raw" ] && [ "$status" != "$raw" ]; then
@@ -1949,7 +1955,7 @@ _search_memories_multi() {
           echo '{"results":[],"count":0}'
           ;;
       esac
-    elif _should_trip_breaker "$curl_rc"; then
+    elif _should_trip_breaker "$curl_rc" "$connect_time"; then
       _breaker_trip "$name"
       MEMORIES_BACKEND_DOWN=1
       echo '{"results":[],"count":0}'
@@ -2000,16 +2006,18 @@ _search_memories_multi() {
     fi
     attempted=1
     (
-      result=$(curl -sf --max-time "$call_budget" -X POST "$url/search" \
+      result=$(curl -sf --connect-timeout 2 --max-time "$call_budget" -w '\n%{time_connect}' -X POST "$url/search" \
         -H "Content-Type: application/json" \
-        -H "X-API-Key: $key" \
+        -H @- <<<"X-API-Key: $key" \
         -d "$body" 2>/dev/null)
       search_rc=$?
+      connect_time="${result##*$'\n'}"
+      result="${result%$'\n'*}"
       if [ -n "$result" ]; then
         _breaker_reset "$name"
         # Tag results with _backend
         echo "$result" | jq -c --arg b "$name" '.results[] | . + {_backend: $b}' > "$tmpdir/result_${safe}.jsonl"
-      elif _should_trip_breaker "$search_rc" "$call_budget" 4; then
+      elif _should_trip_breaker "$search_rc" "$connect_time"; then
         _breaker_trip "$name"
       fi
     ) &
@@ -2108,7 +2116,7 @@ _backend_version() {
   fi
   [ "${MEMORIES_VERSION_PROBE:-1}" = "1" ] || return 1
   budget=$(_hook_call_budget 1) || return 1
-  version=$(curl -sf --max-time "$budget" "$url/health" 2>/dev/null | jq -r '.version // empty' 2>/dev/null) || version=""
+  version=$(curl -sf --connect-timeout 2 --max-time "$budget" "$url/health" 2>/dev/null | jq -r '.version // empty' 2>/dev/null) || version=""
   [ -n "$version" ] || return 1
   mkdir -p "$(dirname "$cache")" 2>/dev/null
   jq -nc --arg u "$url" --arg v "$version" --argjson now "$now" '{url: $u, version: $v, checked_at: $now}' \
@@ -2166,17 +2174,19 @@ _search_memories_batch() {
     done < "$spec" | jq -sc '{queries: .}'
   ) || return 1
 
-  local raw curl_rc status out
-  raw=$(curl -s --max-time "$call_budget" -w '\n%{http_code}' -X POST "$url/search/batch" \
+  local raw curl_rc status out connect_time
+  raw=$(curl -s --connect-timeout 2 --max-time "$call_budget" -w '\n%{http_code}\n%{time_connect}' -X POST "$url/search/batch" \
     -H "Content-Type: application/json" \
-    -H "X-API-Key: $key" \
+    -H @- <<<"X-API-Key: $key" \
     -d "$body" 2>/dev/null)
   curl_rc=$?
+  connect_time="${raw##*$'\n'}"
+  raw="${raw%$'\n'*}"
   status="${raw##*$'\n'}"
   out="${raw%$'\n'*}"
 
   if [ $curl_rc -ne 0 ] || [ -z "$raw" ] || [ "$status" = "$raw" ]; then
-    if _should_trip_breaker "$curl_rc"; then
+    if _should_trip_breaker "$curl_rc" "$connect_time"; then
       _breaker_trip "$name"
       MEMORIES_BACKEND_DOWN=1
     else
@@ -2426,9 +2436,9 @@ _extract_multi() {
 # POST /memory/extract once. Prints the HTTP status, or 000 when no response.
 _extract_post() {
   local url="$1" key="$2" body="$3" max_time="$4" raw
-  raw=$(curl -s --max-time "$max_time" -w '\n%{http_code}' -X POST "$url/memory/extract" \
+  raw=$(curl -s --connect-timeout 2 --max-time "$max_time" -w '\n%{http_code}' -X POST "$url/memory/extract" \
     -H "Content-Type: application/json" \
-    -H "X-API-Key: $key" \
+    -H @- <<<"X-API-Key: $key" \
     -d "$body" 2>/dev/null) || true
   printf '%s' "${raw##*$'\n'}"
 }

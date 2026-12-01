@@ -125,7 +125,7 @@ if [ -z "$HEALTH_WARNING" ] && [ -f "$EXPECTED_VERSION_FILE" ]; then
 fi
 if [ -n "$VERSION_CHECK_BUDGET" ]; then
   EXPECTED_VERSION=$(cat "$EXPECTED_VERSION_FILE" | tr -d '[:space:]')
-  RUNNING_VERSION=$(curl -sf --max-time "$VERSION_CHECK_BUDGET" "$TARGET_URL/health" 2>/dev/null | jq -r '.version // empty') || RUNNING_VERSION=""
+  RUNNING_VERSION=$(curl -sf --connect-timeout 2 --max-time "$VERSION_CHECK_BUDGET" "$TARGET_URL/health" 2>/dev/null | jq -r '.version // empty') || RUNNING_VERSION=""
   if [ -n "$RUNNING_VERSION" ] && [ -n "$EXPECTED_VERSION" ] && [ "$RUNNING_VERSION" != "$EXPECTED_VERSION" ]; then
     _log_warn "Backend version mismatch: running=$RUNNING_VERSION expected=$EXPECTED_VERSION"
     VERSION_WARNING=$(printf '## Memories Backend Update Available\n\nRunning v%s, latest is v%s. Run `/memories:setup` to update, or: `cd ~/.config/memories && docker compose pull && docker compose up -d`' "$RUNNING_VERSION" "$EXPECTED_VERSION")

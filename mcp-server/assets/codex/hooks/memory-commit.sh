@@ -106,9 +106,9 @@ BODY=$(jq -nc \
   --arg d "$(date -u +"%Y-%m-%dT%H:%M:%S+00:00")" \
   '{messages: $m, source: $s, context: "session_end", document_at: $d}')
 
-if ! curl -sf --max-time 2 -X POST "$URL/memory/extract" \
+if ! curl -sf --connect-timeout 2 --max-time 2 -X POST "$URL/memory/extract" \
   -H "Content-Type: application/json" \
-  -H "X-API-Key: $API_KEY" \
+  -H @- <<<"X-API-Key: $API_KEY" \
   -H "X-Memories-Client: codex" \
   -H "X-Memories-Session-Id: $SESSION_ID" \
   -H "X-Memories-Invocation: $MEMORIES_HOOK_NAME" \

@@ -1678,3 +1678,23 @@ test('memory_delete_by_source needs a "/" prefix, shows the dry-run count, and d
     await server.close();
   }
 });
+
+test('backend calls carry a timeout signal, so a stalled backend does not hang a tool', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mem-fetch-timeout-'));
+  const signals = [];
+  const fetchImpl = async (_url, options = {}) => {
+    signals.push(options.signal);
+    return new Response(JSON.stringify({ count: 0 }), { status: 200 });
+  };
+  const server = buildServer({ cwd: dir, url: 'http://backend.test', apiKey: 'secret', fetchImpl, skipFileConfig: true });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'test-client', version: '1.0.0' });
+  await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+  try {
+    await client.callTool({ name: 'memory_count', arguments: {} });
+    assert.ok(signals.length > 0);
+    for (const signal of signals) assert.ok(signal instanceof AbortSignal);
+  } finally {
+    await client.close();
+  }
+});
