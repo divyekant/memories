@@ -1691,6 +1691,13 @@ test_query_intent.py::TestEndToEndClassification::test_last_week_produces_valid_
 test_query_intent.py::TestEndToEndClassification::test_recency_only_sets_weight_no_dates	internals			calls Python code with no HTTP request: app.py, query_intent.py
 test_query_intent.py::TestEndToEndClassification::test_multiple_temporal_signals_first_wins	internals			calls Python code with no HTTP request: app.py, query_intent.py
 test_query_intent.py::TestEndToEndClassification::test_classify_with_no_reference_date_uses_now	internals			calls Python code with no HTTP request: app.py, query_intent.py
+test_recall_scope_machine_prompts.py::test_machine_prompt_gets_no_pointer_frame_or_mandate	internals			calls Python code with no HTTP request: test helpers
+test_recall_scope_machine_prompts.py::test_person_prompt_with_the_same_words_keeps_the_frame	internals			calls Python code with no HTTP request: test helpers
+test_recall_scope_machine_prompts.py::test_relay_with_a_person_message_is_a_person_prompt	internals			calls Python code with no HTTP request: test helpers
+test_recall_scope_machine_prompts.py::test_named_project_gets_no_other_project_results_by_default	internals			calls Python code with no HTTP request: test helpers
+test_recall_scope_machine_prompts.py::test_setting_brings_other_project_results_back	internals			calls Python code with no HTTP request: test helpers
+test_recall_scope_machine_prompts.py::test_no_project_name_keeps_the_search_of_all_projects	internals			calls Python code with no HTTP request: test helpers
+test_recall_scope_machine_prompts.py::test_session_start_fallback_stays_in_the_project_by_default	internals			calls Python code with no HTTP request: test helpers
 test_recency_boost.py::TestRecencyScore::test_now_returns_1	internals			calls Python code with no HTTP request: memory_engine.py
 test_recency_boost.py::TestRecencyScore::test_one_half_life_returns_half	internals			calls Python code with no HTTP request: memory_engine.py
 test_recency_boost.py::TestRecencyScore::test_two_half_lives_returns_quarter	internals			calls Python code with no HTTP request: memory_engine.py
