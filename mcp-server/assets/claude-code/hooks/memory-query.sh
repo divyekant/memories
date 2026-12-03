@@ -170,7 +170,10 @@ QUERY_PROMPT=$(printf '%s' "$PROMPT" | _memories_query_text)
 PROMPT_LOWER=$(printf '%s' "$QUERY_PROMPT" | tr '[:upper:]' '[:lower:]')
 ACTIVE_SEARCH_REQUIRED=0
 ACTIVE_SEARCH_PATTERN="$(_active_search_pattern)"
-if printf '%s' "$PROMPT_LOWER" | grep -qiE "$ACTIVE_SEARCH_PATTERN"; then
+# Finding 17: the earlier-work pattern does not apply to a machine prompt.
+MACHINE_PROMPT=0
+declare -F _memories_is_machine_prompt >/dev/null && _memories_is_machine_prompt "$PROMPT" && MACHINE_PROMPT=1
+if [ "$MACHINE_PROMPT" != "1" ] && printf '%s' "$PROMPT_LOWER" | grep -qiE "$ACTIVE_SEARCH_PATTERN"; then
   ACTIVE_SEARCH_REQUIRED=1
 fi
 
@@ -250,7 +253,9 @@ queue_search() {
 }
 
 # Strategy A: enriched unscoped (cross-project, semantic)
-if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ]; then
+SEARCH_ALL_PROJECTS=false
+declare -F _memories_search_all_projects >/dev/null && _memories_search_all_projects && SEARCH_ALL_PROJECTS=true
+if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$SEARCH_ALL_PROJECTS" = "true" ]; then
   queue_search "$ENRICHED_QUERY" "" 6 0.30
 fi
 
@@ -306,7 +311,7 @@ fi
 
 # Fallback if dual strategy returns empty. Not when the backend was slow or
 # down: one more search then adds load and time and finds nothing.
-if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$RESULTS_JSON" = "[]" ] \
+if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$SEARCH_ALL_PROJECTS" = "true" ] && [ "$RESULTS_JSON" = "[]" ] \
   && [ "${MEMORIES_BACKEND_SLOW:-0}" != "1" ] && [ "${MEMORIES_BACKEND_DOWN:-0}" != "1" ]; then
   FALLBACK_RESPONSE=$(search_memories "$QUERY_TEXT" "" "$MEMORIES_QUERY_FALLBACK_K" "$MEMORIES_QUERY_FALLBACK_THRESHOLD")
   RESULTS_JSON=$(printf '%s' "$FALLBACK_RESPONSE" | jq -c '.results // []' 2>/dev/null) || RESULTS_JSON="[]"
@@ -375,7 +380,9 @@ fi
 # (prior-work prompts); candidate matches alone get the memories block with a
 # short preamble; nothing matched gets a 1-2 line reminder. Keeps per-prompt
 # token cost proportional to need.
-PLAYBOOK_MODE=$(_playbook_injection_mode "$QUERY_PROMPT" "$CANDIDATE_COUNT")
+PLAYBOOK_PROMPT="$QUERY_PROMPT"
+[ "$MACHINE_PROMPT" = "1" ] && PLAYBOOK_PROMPT=""
+PLAYBOOK_MODE=$(_playbook_injection_mode "$PLAYBOOK_PROMPT" "$CANDIDATE_COUNT")
 
 if [ "$PLAYBOOK_MODE" = "minimal" ]; then
   _log_info "Playbook gate: minimal reminder (candidates=$CANDIDATE_COUNT, prompt ${#PROMPT} chars)"

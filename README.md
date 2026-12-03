@@ -1340,6 +1340,8 @@ Claude/Cursor read hooks also support an optional `MEMORIES_SOURCE_PREFIXES` env
 defaults to `claude-code/{project},codex/{project},learning/{project},wip/{project}` for Claude Code and `codex/{project},claude-code/{project},learning/{project},wip/{project}` for Codex.
 OpenCode plugin recall defaults to `opencode/{project},claude-code/{project},codex/{project},learning/{project},wip/{project}`.
 
+The prompt hook and the session-start hooks search only these prefixes. To also search all projects, set `MEMORIES_RECALL_ALL_PROJECTS=1` in `~/.config/memories/env`. A session with no project name still searches all projects.
+
 The hooks replace `{project}` with a project name. They use the first rule that gives a name:
 
 1. The `MEMORIES_PROJECT` environment variable.

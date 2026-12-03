@@ -17,6 +17,11 @@
 
 - The keyword pass state records the tokenizer version. A store whose last pass used the old tokens runs one background keyword pass at the next start, so production needs no manual pass. `KEYWORD_TRIM_PUNCTUATION=false` keeps the v5.19.0 tokens, for the parity runs only.
 
+### Changed (hooks, finding 17 parts 2 and 3)
+
+- The prompt hook does not apply the earlier-work pattern to a prompt that no person typed: a task notification, or a message from another agent session (`<agent-message>`, `<cross-session-message>`, or a `<relay>` that cites no person message). Such a prompt gets the usual search and the usual frame, but no pointer frame and no full mandate. A person prompt, a `<relay>` that cites a person message, and a `codex exec` prompt keep the pattern.
+- The prompt hook and the session-start hooks no longer search all projects when the project has a name. Before this change, 16.6% of the injected memories came from another project. Set `MEMORIES_RECALL_ALL_PROJECTS=1` to search all projects again. A session with no project name still searches all projects. The session-start playbook tells the agent to call `memory_search` with the source prefix of another project.
+
 ### Fixed (hooks, finding 17 part 1)
 
 - The prompt hook `memory-query.sh` gives each memory as text once in a session. A memory that the session got before is removed from the results. If all results are repeats, the hook gives the note for no candidates and does not run one more search. A pointer line (active search) does not count.

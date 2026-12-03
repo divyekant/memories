@@ -640,7 +640,9 @@ def test_memory_query_uses_transcript_context_for_short_followups(tmp_path: Path
         "transcript_path": str(transcript),
     }
 
-    result, calls, _ = _run_hook(QUERY_SCRIPT, tmp_path, payload, responses)
+    result, calls, _ = _run_hook(
+        QUERY_SCRIPT, tmp_path, payload, responses, extra_env={"MEMORIES_RECALL_ALL_PROJECTS": "1"}
+    )
 
     assert result.returncode == 0
     output = json.loads(result.stdout)
@@ -724,7 +726,7 @@ def test_codex_memory_query_reads_current_rollout_payload_for_short_followups(tm
         tmp_path,
         payload,
         responses,
-        extra_env={"MEMORIES_ACTIVE_SEARCH_LOG": str(metrics_log)},
+        extra_env={"MEMORIES_ACTIVE_SEARCH_LOG": str(metrics_log), "MEMORIES_RECALL_ALL_PROJECTS": "1"},
     )
 
     assert result.returncode == 0, result.stderr
@@ -749,7 +751,7 @@ def test_codex_memory_query_does_not_silently_skip_short_prompt_without_context(
         tmp_path,
         payload,
         responses=[],
-        extra_env={"MEMORIES_ACTIVE_SEARCH_LOG": str(metrics_log)},
+        extra_env={"MEMORIES_ACTIVE_SEARCH_LOG": str(metrics_log), "MEMORIES_RECALL_ALL_PROJECTS": "1"},
     )
 
     assert result.returncode == 0, result.stderr
@@ -1334,7 +1336,9 @@ def test_memory_query_falls_back_to_global_search_when_scoped_is_empty(tmp_path:
         "prompt": "look up the redis connection failure workaround",
     }
 
-    result, calls, _ = _run_hook(QUERY_SCRIPT, tmp_path, payload, responses)
+    result, calls, _ = _run_hook(
+        QUERY_SCRIPT, tmp_path, payload, responses, extra_env={"MEMORIES_RECALL_ALL_PROJECTS": "1"}
+    )
 
     assert result.returncode == 0
     output = json.loads(result.stdout)
@@ -3898,7 +3902,9 @@ def test_dual_search_strategy_unscoped_and_all_default_prefixes(tmp_path: Path) 
         "prompt": "explain the deploy pipeline and the WebhookHandler architecture",
     }
 
-    result, calls, _ = _run_hook(QUERY_SCRIPT, tmp_path, payload, responses)
+    result, calls, _ = _run_hook(
+        QUERY_SCRIPT, tmp_path, payload, responses, extra_env={"MEMORIES_RECALL_ALL_PROJECTS": "1"}
+    )
 
     assert result.returncode == 0, f"Script failed: {result.stderr}"
     output = json.loads(result.stdout)
@@ -5709,7 +5715,7 @@ def test_memory_query_logs_candidate_ids_for_non_active_prompts(tmp_path: Path) 
         tmp_path,
         payload,
         responses,
-        extra_env={"MEMORIES_ACTIVE_SEARCH_LOG": str(metrics_log)},
+        extra_env={"MEMORIES_ACTIVE_SEARCH_LOG": str(metrics_log), "MEMORIES_RECALL_ALL_PROJECTS": "1"},
     )
 
     assert result.returncode == 0

@@ -164,7 +164,10 @@ if [ "$PROJECT_CONTEXT_ACTIVE" = "true" ]; then
 fi
 
 # Fallback to unscoped search if nothing found
-if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$RESULTS_JSON" = "[]" ]; then
+# Finding 17: no search of all projects for a named project, unless MEMORIES_RECALL_ALL_PROJECTS is on.
+SEARCH_ALL_PROJECTS=false
+declare -F _memories_search_all_projects >/dev/null && _memories_search_all_projects && SEARCH_ALL_PROJECTS=true
+if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$SEARCH_ALL_PROJECTS" = "true" ] && [ "$RESULTS_JSON" = "[]" ]; then
   if [ "$(_hook_deadline_exhausted)" = "true" ]; then
     _log_warn "Hook budget exhausted — skipping the unscoped fallback search"
   else

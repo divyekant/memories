@@ -224,7 +224,10 @@ if [ "$PROJECT_CONTEXT_ACTIVE" = "true" ]; then
   RESULTS_JSON=$(printf '%s' "$RESULTS_JSON" | _memories_label_project_results "$PROJECT_CONTEXT_ID" 2>/dev/null) || RESULTS_JSON="[]"
 fi
 
-if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$RESULTS_JSON" = "[]" ]; then
+# Finding 17: no search of all projects for a named project, unless MEMORIES_RECALL_ALL_PROJECTS is on.
+SEARCH_ALL_PROJECTS=false
+declare -F _memories_search_all_projects >/dev/null && _memories_search_all_projects && SEARCH_ALL_PROJECTS=true
+if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$SEARCH_ALL_PROJECTS" = "true" ] && [ "$RESULTS_JSON" = "[]" ]; then
   if [ "$(_hook_deadline_exhausted)" = "true" ]; then
     _log_warn "Hook budget exhausted — skipping the unscoped fallback search"
   else
@@ -314,6 +317,8 @@ Prefer scoped prefixes: $SCOPED_PREFIX_LIST.
 Use exact source prefixes from candidate pointers first. Do not use family-wide
 prefixes like claude-code/, codex/, learning/, wip/, or unscoped search until the
 exact project prefixes have been tried.
+To read the memories of another project, call memory_search with the source
+prefix of that project, for example claude-code/<other-project>.
 When memories show deferred/blocked work, say "not yet" or "deferred" directly.
 Preserve boundary conditions (until/unless/because) verbatim.
 Do not ask the user to reconfirm a remembered decision.

@@ -118,6 +118,37 @@ _prior_work_extra_pattern() {
   printf '%s' '(^|[^a-z])(weren.?t we|didn.?t we|did we|do we (already|still)|have we|haven.?t we|were we|we were|we did|last time|what version|which version|what mode|how (does|do|did) .{1,60} work|is .{1,40} still|are .{1,40} still|does .{1,40} still|continue|continuing|resume|resuming|pick up where|what about|how about|and for|regarding|still (valid|relevant|true|appl|slow|broken|failing|open|pending)|still on|we.?re still|we are still|don.?t want to change|do not want to change|should we (switch|move|change) to|(okay|fine|good enough|works) for now)([^a-z]|$)'
 }
 
+# Finding 17, part 2: true for a prompt that no person typed, such as a task
+# notification or a message from another agent session. The earlier-work
+# pattern does not apply to such a prompt. A <relay> that cites a person
+# message is a person prompt. A `codex exec` prompt is a person prompt.
+_memories_is_machine_prompt() {
+  local p="${1:-}" prev=""
+  while [ "$p" != "$prev" ]; do
+    prev="$p"
+    p="${p#"${p%%[![:space:]]*}"}"
+    case "$p" in
+      "[SYSTEM NOTIFICATION"*) case "$p" in *$'\n'*) p="${p#*$'\n'}" ;; *) p="" ;; esac ;;
+      "<system-reminder>"*) case "$p" in *"</system-reminder>"*) p="${p#*</system-reminder>}" ;; esac ;;
+    esac
+  done
+  case "$p" in
+    "<task-notification>"*|"<agent-message"*|"<cross-session-message"*|"<project_claude_message"*|"Another Claude session sent a message"*) return 0 ;;
+    "<relay"*) case "$p" in *'<cited author="user"'*) return 1 ;; *) return 0 ;; esac ;;
+  esac
+  return 1
+}
+
+# Finding 17, part 3: true when the hooks search all projects. That is when
+# MEMORIES_RECALL_ALL_PROJECTS is on, or when the hook has no project name
+# (no scoped search). Uses PROJECT and MEMORIES_SOURCE_PREFIXES of the hook.
+_memories_search_all_projects() {
+  case "${MEMORIES_RECALL_ALL_PROJECTS:-0}" in 1|true|TRUE|yes|on) return 0 ;; esac
+  [ -z "${PROJECT:-}" ] && return 0
+  [ -z "${MEMORIES_SOURCE_PREFIXES//[[:space:],]/}" ] && return 0
+  return 1
+}
+
 # Decide how much playbook the UserPromptSubmit hook injects for this prompt.
 # Usage: _playbook_injection_mode "<prompt>" "<candidate_count>"
 # Echoes "full" when retrieval returned >=1 candidate memory OR the prompt is
