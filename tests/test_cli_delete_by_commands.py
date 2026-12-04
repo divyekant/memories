@@ -37,7 +37,7 @@ class TestDeleteBySource:
 
         def handler(request: httpx.Request):
             captured["body"] = json.loads(request.content)
-            return httpx.Response(200, json={"deleted": 5})
+            return httpx.Response(200, json={"success": True, "deleted_count": 5})
 
         result = _invoke(
             ["delete-by", "source", "--yes", "test/"], handler,
@@ -45,12 +45,12 @@ class TestDeleteBySource:
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["ok"] is True
-        assert data["data"]["deleted"] == 5
+        assert data["data"]["deleted_count"] == 5
         assert captured["body"]["source_pattern"] == "test/"
 
     def test_delete_by_source_abort_without_yes(self):
         def handler(request: httpx.Request):
-            return httpx.Response(200, json={"deleted": 0})
+            return httpx.Response(200, json={"success": True, "deleted_count": 0})
 
         result = _invoke(
             ["delete-by", "source", "test/"], handler, input="n\n",
@@ -69,7 +69,7 @@ class TestDeleteByPrefix:
 
         def handler(request: httpx.Request):
             captured["body"] = json.loads(request.content)
-            return httpx.Response(200, json={"deleted": 3})
+            return httpx.Response(200, json={"success": True, "deleted_count": 3})
 
         result = _invoke(
             ["delete-by", "prefix", "--yes", "old/"], handler,
@@ -77,12 +77,12 @@ class TestDeleteByPrefix:
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["ok"] is True
-        assert data["data"]["deleted"] == 3
+        assert data["data"]["deleted_count"] == 3
         assert captured["body"]["source_prefix"] == "old/"
 
     def test_delete_by_prefix_abort_without_yes(self):
         def handler(request: httpx.Request):
-            return httpx.Response(200, json={"deleted": 0})
+            return httpx.Response(200, json={"success": True, "deleted_count": 0})
 
         result = _invoke(
             ["delete-by", "prefix", "old/"], handler, input="n\n",

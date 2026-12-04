@@ -52,6 +52,16 @@ impl AuthContext {
         self.role == "admin" || source_matches_prefixes(source, self.prefixes.as_deref())
     }
 
+    /// The prefixes that limit the reads of this key. `None` for an admin
+    /// role: a managed admin key has an empty list and reads all sources.
+    pub fn read_prefixes(&self) -> Option<Vec<String>> {
+        if self.role == "admin" {
+            None
+        } else {
+            self.prefixes.clone()
+        }
+    }
+
     pub fn can_write(&self, source: &str) -> bool {
         match self.role.as_str() {
             "read-only" => false,

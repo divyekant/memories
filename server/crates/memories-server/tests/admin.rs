@@ -470,3 +470,42 @@ async fn audit_rows_query_and_purge() {
     let (_, v) = call(&st, "GET", "/audit", ADMIN, None).await;
     assert_eq!(v["total"], 4);
 }
+
+/// Finding 2: a job writes one `memory.auto_archived` row for each record
+/// that it archives, with the ID and the job.
+#[tokio::test]
+async fn a_job_archive_writes_one_row_for_each_record() {
+    let (st, _dir) = state(true);
+    let extra = serde_json::Map::from_iter([("job_id".to_owned(), json!("abc"))]);
+    let rows = [(7, "codex/x".to_owned()), (9, "codex/y".to_owned())];
+    st.audit_archived("extraction", &rows, &extra).await;
+    let (_, v) = call(
+        &st,
+        "GET",
+        "/audit?action=memory.auto_archived",
+        ADMIN,
+        None,
+    )
+    .await;
+    assert_eq!(v["total"], 2);
+    let e = &v["entries"][1];
+    assert_eq!(
+        (
+            &e["resource_id"],
+            &e["source_prefix"],
+            &e["key_id"],
+            &e["key_name"]
+        ),
+        (
+            &json!("7"),
+            &json!("codex/x"),
+            &json!("system"),
+            &json!("extraction")
+        )
+    );
+    assert_eq!(e["metadata"], json!({"job": "extraction", "job_id": "abc"}));
+    // AUDIT_LOG off: no row and no error.
+    let (off, _) = state(false);
+    off.audit_archived("prune", &rows, &serde_json::Map::new())
+        .await;
+}

@@ -13,7 +13,7 @@ after a dependency change. CI runs it with `--check`.
 |---|---|---|---|
 | ONNX Runtime (`libonnxruntime.so`) | 1.31.0 | MIT | NuGet package `Microsoft.ML.OnnxRuntime`, https://github.com/microsoft/onnxruntime |
 | Debian base image (`debian:trixie-slim`) and `ca-certificates` | trixie | Several free licenses, see `/usr/share/doc/*/copyright` in the image | https://www.debian.org |
-| Embedding model `sentence-transformers/all-MiniLM-L6-v2` (downloaded at the first start, not in the image) | Hub revision of the first start | Apache-2.0 | https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2 |
+| Embedding model `sentence-transformers/all-MiniLM-L6-v2` (downloaded at the first start, not in the image) | Hub commit `1110a24` at a new download (sha256 checked) | Apache-2.0 | https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2 |
 | Qdrant (separate container, not in the image) | 1.15.4 | Apache-2.0 | https://github.com/qdrant/qdrant |
 
 ## Python server v5 (rollback reference)
@@ -189,7 +189,7 @@ uv run pip-licenses --from=mixed --format=markdown
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-url/ |
 | pin-project | 1.1.13 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project |
 | pin-project-internal | 1.1.13 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project |
-| pin-project-lite | 0.2.17 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/pkg-config-rs |
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic |
 | portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic-util |

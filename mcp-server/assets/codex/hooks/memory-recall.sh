@@ -38,6 +38,10 @@ fi
 INPUT=$(cat)
 CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // .workspace_roots[0] // empty')
 _exit_if_disabled "$CWD" 2>/dev/null || true
+# After a compaction the earlier injected text is gone: reset the record (finding 17).
+if [ "$(printf '%s' "$INPUT" | jq -r '.source // empty' 2>/dev/null)" = "compact" ] && declare -F _memories_reset_injected >/dev/null; then
+  _memories_reset_injected "$(printf '%s' "$INPUT" | jq -r '.session_id // .sessionId // empty' 2>/dev/null || true)" 2>/dev/null || true
+fi
 
 # Bound the full SessionStart hook, not just individual curl calls.
 _hook_deadline_init
@@ -66,7 +70,8 @@ if [ -z "$CWD" ]; then
   exit 0
 fi
 
-PROJECT=$(_memories_resolve_project "$CWD" 2>/dev/null || basename "$CWD")
+PROJECT=$(_memories_resolve_project "$CWD" "$(printf '%s' "${INPUT:-}" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)" 2>/dev/null || true)
+[ "$PROJECT" = "_unscoped" ] && MEMORIES_SOURCE_PREFIXES=$(_memories_expand_prefixes "$MEMORIES_SOURCE_PREFIXES" "$(_memories_resolve_projects "${CWD:-}")") || true
 PROJECT_CONTEXT_JSON=$(_memories_project_context "$CWD" 2>/dev/null || printf '{"active":false}')
 PROJECT_CONTEXT_ACTIVE=$(printf '%s' "$PROJECT_CONTEXT_JSON" | jq -r '.active // false' 2>/dev/null || printf 'false')
 if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && declare -F _memories_project_context_declared >/dev/null && _memories_project_context_declared "$PROJECT_CONTEXT_JSON"; then
@@ -179,7 +184,7 @@ for raw_prefix in "${prefix_templates[@]}"; do
     break
   fi
 
-  prefix=$(printf '%s' "$raw_prefix" | sed "s/{project}/$PROJECT/g")
+  prefix="${raw_prefix//\{project\}/$PROJECT}"
   query=$(query_for_prefix "$prefix")
   limit=3
   case "$prefix" in
@@ -219,7 +224,10 @@ if [ "$PROJECT_CONTEXT_ACTIVE" = "true" ]; then
   RESULTS_JSON=$(printf '%s' "$RESULTS_JSON" | _memories_label_project_results "$PROJECT_CONTEXT_ID" 2>/dev/null) || RESULTS_JSON="[]"
 fi
 
-if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$RESULTS_JSON" = "[]" ]; then
+# Finding 17: no search of all projects for a named project, unless MEMORIES_RECALL_ALL_PROJECTS is on.
+SEARCH_ALL_PROJECTS=false
+declare -F _memories_search_all_projects >/dev/null && _memories_search_all_projects && SEARCH_ALL_PROJECTS=true
+if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$SEARCH_ALL_PROJECTS" = "true" ] && [ "$RESULTS_JSON" = "[]" ]; then
   if [ "$(_hook_deadline_exhausted)" = "true" ]; then
     _log_warn "Hook budget exhausted — skipping the unscoped fallback search"
   else
@@ -309,6 +317,8 @@ Prefer scoped prefixes: $SCOPED_PREFIX_LIST.
 Use exact source prefixes from candidate pointers first. Do not use family-wide
 prefixes like claude-code/, codex/, learning/, wip/, or unscoped search until the
 exact project prefixes have been tried.
+To read the memories of another project, call memory_search with the source
+prefix of that project, for example claude-code/<other-project>.
 When memories show deferred/blocked work, say "not yet" or "deferred" directly.
 Preserve boundary conditions (until/unless/because) verbatim.
 Do not ask the user to reconfirm a remembered decision.

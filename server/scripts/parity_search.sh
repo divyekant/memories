@@ -73,7 +73,7 @@ wait_up "$rs_port"
 status=0
 .venv/bin/python -m parity replay --base-url "http://127.0.0.1:$rs_port" --allow-nonempty \
   --input parity/golden/search/routes.ndjson --out "$work/replay.ndjson"
-.venv/bin/python -m parity diff parity/golden/search/routes.ndjson "$work/replay.ndjson" || status=1
+.venv/bin/python -m parity diff --intended parity/golden/search/routes.ndjson "$work/replay.ndjson" || status=1
 
 # 4. The search p95 (200 searches, k=10, hybrid false, after 20 to warm up).
 .venv/bin/python - "$rs_port" "$key" <<'PY'

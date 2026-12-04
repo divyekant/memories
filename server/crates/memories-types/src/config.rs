@@ -16,10 +16,13 @@ use Use::{NotUsed, Supported};
 
 /// Each environment variable of the Python server v5.19.0 (all modules that
 /// the server imports), and `FORWARDED_ALLOW_IPS` of uvicorn. A task that
-/// ports a feature changes the state of its variables to `Supported`.
+/// ports a feature changes the state of its variables to `Supported`. A
+/// variable marked "Rust only" is new in v6.
 pub const VARS: &[(&str, Use)] = &[
     ("ANTHROPIC_API_KEY", Supported),
     ("ANTHROPIC_AUTH", Supported),
+    // Rust only: a proxy or a compatible host for the extract provider.
+    ("ANTHROPIC_BASE_URL", Supported),
     ("ANTHROPIC_OAUTH_TOKEN", Supported),
     ("ANTHROPIC_WORKSPACE_ID", Supported),
     ("API_KEY", Supported),
@@ -34,8 +37,12 @@ pub const VARS: &[(&str, Use)] = &[
     ("CLOUD_SYNC_PREFIX", NotUsed),
     ("CLOUD_SYNC_REGION", NotUsed),
     ("CLOUD_SYNC_SECRET_KEY", NotUsed),
+    // Rust only: a consolidation keeps one source and archives (2026-12-01).
+    ("CONSOLIDATION_ARCHIVE", Supported),
     ("DATA_DIR", Supported),
     ("DOCTRINE_IDENTICAL_THRESHOLD", Supported),
+    // Rust only: the duplicate checks read only the target source (2026-11-30).
+    ("DUPLICATE_SAME_SOURCE", Supported),
     ("EMBEDDER_AUTO_RELOAD_CHECK_SEC", NotUsed),
     ("EMBEDDER_AUTO_RELOAD_ENABLED", NotUsed),
     ("EMBEDDER_AUTO_RELOAD_HIGH_STREAK", NotUsed),
@@ -72,19 +79,33 @@ pub const VARS: &[(&str, Use)] = &[
     ("EXTRACT_PROVIDER", Supported),
     ("EXTRACT_QUEUE_MAX", Supported),
     ("EXTRACT_REDACT_SECRETS", Supported),
+    // Rust only: an UPDATE with a refused target adds the fact (2026-12-01).
+    ("EXTRACT_REFUSED_TARGET_ADD", Supported),
     ("EXTRACT_SIMILAR_PER_FACT", Supported),
     ("EXTRACT_SIMILAR_TEXT_CHARS", Supported),
+    // Rust only: a job target must be in the AUDN prompt; DELETE archives (2026-12-01).
+    ("EXTRACT_TARGET_GUARD", Supported),
     ("EXTRACT_TRAINING_DATA_DIR", NotUsed),
     ("FORWARDED_ALLOW_IPS", Supported),
+    // Rust only: keyword tokens lose end punctuation (finding 15, 2026-12-01).
+    ("KEYWORD_TRIM_PUNCTUATION", Supported),
     ("MAINTENANCE_CONFLICT_DRAIN", Supported),
     ("MAINTENANCE_CONFLICT_MAX", Supported),
+    // Rust only: the conflict job resolves only older conflicts (2026-12-01).
+    ("MAINTENANCE_CONFLICT_MIN_AGE_DAYS", Supported),
     ("MAINTENANCE_ENABLED", Supported),
     ("MAX_BACKUPS", Supported),
     ("MAX_EXTRACT_MESSAGE_CHARS", Supported),
+    // Rust only: the keyword index refresh pass (main.rs).
+    ("MEMORIES_KEYWORD_REFRESH_CHECK_SEC", Supported),
+    ("MEMORIES_KEYWORD_REFRESH_MIN_GAP_SEC", Supported),
     ("MEMORIES_PERSIST_DELAY_SEC", NotUsed),
     ("MEMORY_TRIM_COOLDOWN_SEC", NotUsed),
     ("MEMORY_TRIM_ENABLED", NotUsed),
     ("MEMORY_TRIM_PERIODIC_SEC", NotUsed),
+    // Rust only: the stored metric samples of `GET /metrics/history`.
+    ("METRICS_HISTORY_DAYS", Supported),
+    ("METRICS_HISTORY_INTERVAL_SEC", Supported),
     ("METRICS_LATENCY_SAMPLES", Supported),
     ("METRICS_TREND_SAMPLES", Supported),
     ("MODEL_CACHE_DIR", Supported),
@@ -93,6 +114,8 @@ pub const VARS: &[(&str, Use)] = &[
     ("OMLX_API_KEY", Supported),
     ("OMLX_URL", Supported),
     ("OPENAI_API_KEY", Supported),
+    // Rust only, as ANTHROPIC_BASE_URL.
+    ("OPENAI_BASE_URL", Supported),
     ("PARITY_CAPTURE_DIR", NotUsed),
     ("PARITY_CAPTURE_MAX_MB", NotUsed),
     ("PORT", Supported),

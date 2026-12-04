@@ -2,9 +2,150 @@
 
 ## [Unreleased]
 
+### Fixed (server, finding 2)
+
+- An extraction job archives the target of a DELETE (`archived_by_extraction_job`) and does not delete it. A DELETE, UPDATE or CONFLICT target that the AUDN prompt did not show is refused: an UPDATE or CONFLICT adds the fact as new (`refused_old_id`), and a DELETE is `skipped` (`not_shown`). A refused target never makes the job retry. `EXTRACT_TARGET_GUARD=false` gives the v5.19.0 rule. `POST /memory/extract/commit` keeps the v5.19.0 rule.
+- A consolidation archives its members (`superseded_by`) and links them to the merged record (`supersedes`). It does not delete them. A reply item that is not a string stops the merge: `[null]` no longer stores the text `None`.
+- Each automatic archive (extraction, consolidation, conflict job, prune) writes one `memory.auto_archived` audit row with the ID and the job when `AUDIT_LOG=true`.
+
+### Fixed (server, finding 21)
+
+- A consolidation cluster has one source. `CONSOLIDATION_ARCHIVE=false` gives the v5.19.0 rule (all sources, delete).
+- The scheduled conflict job resolves only a conflict flagged 7 days ago or more (`MAINTENANCE_CONFLICT_MIN_AGE_DAYS`). A new conflict stays in `GET /memory/conflicts`.
+
+### Fixed (server, finding 15 deploy step)
+
+- The keyword pass state records the tokenizer version. A store whose last pass used the old tokens runs one background keyword pass at the next start, so production needs no manual pass. `KEYWORD_TRIM_PUNCTUATION=false` keeps the v5.19.0 tokens, for the parity runs only.
+
+### Changed (hooks, finding 17 parts 2 and 3)
+
+- The prompt hook does not apply the earlier-work pattern to a prompt that no person typed: a task notification, or a message from another agent session (`<agent-message>`, `<cross-session-message>`, or a `<relay>` that cites no person message). Such a prompt gets the usual search and the usual frame, but no pointer frame and no full mandate. A person prompt, a `<relay>` that cites a person message, and a `codex exec` prompt keep the pattern.
+- The prompt hook and the session-start hooks no longer search all projects when the project has a name. Before this change, 16.6% of the injected memories came from another project. Set `MEMORIES_RECALL_ALL_PROJECTS=1` to search all projects again. A session with no project name still searches all projects. The session-start playbook tells the agent to call `memory_search` with the source prefix of another project.
+
+### Fixed (hooks, finding 17 part 1)
+
+- The prompt hook `memory-query.sh` gives each memory as text once in a session. A memory that the session got before is removed from the results. If all results are repeats, the hook gives the note for no candidates and does not run one more search. A pointer line (active search) does not count.
+- The record is one file for each session in `~/.config/memories/injected/` (folder mode 0700, file mode 0600, the newest 500 ids). The hooks remove a record older than 7 days. The PostCompact hook and the SessionStart hook with source `compact` remove the record of the session, because the earlier text left the context.
+
+### Fixed (hooks, finding 31 parts 1 and 2)
+
+- `memory-guard.sh` blocks only the `MEMORY.md` that the Memories sync owns: `~/.claude/projects/<folder>/memory/MEMORY.md` of the current project. Before this change, it blocked each file with the name `MEMORY.md`, for example the team memory index of a claude.ai project and `docs/MEMORY.md` in a repository.
+- `memory-rehydrate.sh` and `memory-recall.sh` use one function, `_memories_auto_memory_dir`, for the folder name. Claude Code changes each character that is not a letter or a digit to `-` and keeps the first `-`. Before this change, the rehydrate hook removed the first `-`, did not find the folder, and wrote nothing after a compaction. The recall hook kept `.` and `_`, which Claude Code changes.
+
+### Fixed (hooks, finding 34)
+
+- The Claude Code hooks send `X-Memories-Client`, `X-Memories-Session-Id` and `X-Memories-Invocation` on `/search`, `/search/batch` and `/memory/extract`, as the Codex hooks do. Before this change, `GET /usage` showed most searches with the client "(unknown)".
+
+### Fixed (hooks, finding 44)
+
+- The PostToolUse hook `memory-tool-observe.sh` is removed. It wrote each Bash command to `/tmp/memories-observations/`, in files that each local user could read, and no code read these files. `memories-mcp init` removes the old script and its `settings.json` entry. Old files in `/tmp/memories-observations/` stay until the system clears `/tmp`.
+- Client files have a size limit: `hook.log` and `tool-usage.log` 1 MiB, `active-search.jsonl` 10 MiB. Past the limit, a hook keeps the newest half.
+- A folder name with `&`, `/` or a quote keeps its recall prefix. Before this change, `sed` put `{project}` in place of `&`, and `xargs` stopped the prompt hook at a quote. Bash 5.2 `patsub_replacement` is off in the hooks, so that `${v//\{project\}/...}` keeps `&` too.
+- The hooks remove each slash at the end of `MEMORIES_URL`. Before this change, `http://host/` gave `http://host//search`.
+
+### Security (key scope, findings 9, 38, 39 and 43)
+
+- A scoped key stays in its scope. `POST /memory/is-novel` compares the text only with the sources of the key. A search with a scoped key cuts the top k inside the key scope, so it no longer gives 0 results while a record in scope matches. `POST /memory/delete-by-prefix` and `DELETE /memories?source=` delete only the records that the key can write.
+- `GET /memory/{id}` and `/memory/{id}/links` give 404 for a record that the key cannot read, as for a missing ID. The `/export` header counts only the lines that the key gets. An event with no source goes only to an admin key. `POST /import` refuses a read-only key before the backup.
+- A managed key with the role admin gets search results, list pages and get-batch records. `GET /memories?pinned=` filters in Qdrant, so a page is full; `total` is the count of the matching records.
+- A trailing-slash redirect sends a relative `Location`, not `http://host/...`.
+- Decision: `docs/decisions/2026-12-01-key-scope.md`. The v5 server has the same faults; `parity/intended.json` has the changed replies.
+
+### Fixed (extraction details, finding 41)
+
+- The single-call mode sends all of the messages to the LLM. Before this change, it sent only the first `max_facts * 500` characters.
+- A repeat of `POST /memory/extract` (same key, source, options and messages) gets the first job while that job is queued or running, or for 1 hour after it completed. The reply has `"repeat": true`. A hook resend after a timeout no longer runs a second job.
+- A profile with `enabled: false` completes the job at once with no LLM call (`skipped_reason: "profile_disabled"`).
+- Decision: `docs/decisions/2026-12-01-extract-details.md`.
+
+### Security (server fields, finding 33)
+
+- A key that is not admin cannot set server fields (`archived`, `pinned`, `superseded_by`, `entity_key`, `conflicts_with`, `links`, the authorship fields and others) in the metadata of an add, upsert or supersede: HTTP 422. Import and restore keep these fields. `new_text` of `POST /memory/supersede` has 1 to 50,000 characters. An upsert on an archived record unarchives it, unless a newer record superseded it. Decision: `docs/decisions/2026-12-01-server-fields.md`.
+
+### Fixed (hooks and MCP server, finding 24)
+
+- Each hook curl call has `--connect-timeout 2`. Before this change, a host that dropped packets made each Stop, PreCompact, SubagentStop and SessionEnd hook wait 30 s, and each prompt wait about 6 s.
+- A timeout before the connect (curl exit 28 with `time_connect` 0) opens the circuit breaker: no connection was made. A timeout after the connect (a slow reply) still does not open it, as in 5.19.0.
+- The stdio MCP server stops a backend request after 15 s (`AbortSignal.timeout(15000)` in `backendFetch`). Before this change, a backend that did not answer stopped the tool call with no limit.
+
+### Security (hooks, finding 29)
+
+- The hooks give the `X-API-Key` header to curl on stdin (`-H @-`), not as an argument. Before this change, other users of the computer could read the key with `ps`.
+
+### Operations (finding 26)
+
+- The compose files give the server 130 s to stop (`stop_grace_period`). The server waits up to 120 s for running jobs. Docker stopped it after 10 s.
+- The compose files rotate the container logs (`json-file`, 3 files of 10 MB).
+- Dependabot opens its PRs against `main`, not `rust-rewrite`.
+- `publish-image.yml` refuses a version tag that is already in the registry.
+- A new download of the default model (`all-MiniLM-L6-v2`) uses the Hub commit `1110a24`, not `main`, and checks the sha256 of each file. A file with a wrong hash is removed, and the start fails. A cache that exists keeps its commit. Other models still use `main` with no hash check.
+
 ### Changed
 
+- Duplicate checks read only the target source (`DUPLICATE_SAME_SOURCE`, default `true`; `false` gives the v5 rules). This covers the novelty gate of extraction, the `deduplicate` flag, the extraction add, and `on_duplicate` of `POST /memory/add`. A memory of another project is never archived or used to drop a fact. Before this change, a changed fact ("retention is 1 day" after "retention is 7 days", similarity 0.959) was dropped. In a local test of 30 changed-value pairs, the 0.85 gate dropped 24. Decision: `docs/decisions/2026-11-30-duplicate-same-source.md`.
+- A novelty gate hit with text that is not equal now supersedes the near record of the job source (action `update`, `reason: novelty_gate`). Only equal text (after case, space and end punctuation are normalized) is a noop. `on_duplicate=supersede` uses the same "equal text" rule for the 0.97 skip.
+- `/metrics/extraction-quality` shows `gated` (gate drops, apart from LLM NOOP decisions) and `failed`.
+
+### Fixed (writes)
+
+- A client that closes the connection no longer stops a write or a restore between two steps. Each request that is not a `GET` runs in its own task. Before this change, a point could be in Qdrant and not in the catalog. Decision: `docs/decisions/2026-12-01-write-completion.md` (finding 12).
+- Safety snapshots no longer stay for ever. A bulk delete, dedupe or reembed keeps the newest 3 safety snapshots and deletes the older ones. A manual snapshot stays. `snapshots/manifest.json` goes to a temporary file first, then a rename replaces it. The compose files mount `/qdrant/snapshots` in a volume. CAUTION: the first bulk write after the deploy deletes the old safety snapshots (finding 19).
+- `POST /import?strategy=smart` checks each match before the first delete, and adds the new records before it deletes the old ones. A pinned match gives HTTP 500 with no change. Each Qdrant gRPC call has a limit of 30 s. After a failed point write, replace or delete, the server reads the points back and succeeds if the write is in effect. When the journal completes a failed supersede, merge or delete, the route returns the result, not the first error (finding 27).
+
+### Fixed (extraction)
+
+- An extraction UPDATE supersedes the old memory: it adds the new record first, then archives the old record, with a journal entry. Before this change, a failed add left the old record archived with no replacement. `"new_text": null` or a blank `new_text` now uses the fact text, not the text `None`. An UPDATE on a pinned, archived or missing target, or with an ID that is not a number, adds the fact as a new memory (`EXTRACT_REFUSED_TARGET_ADD`, default `true`). At a stop, the server waits up to 30 s for the running extraction job. Decision: `docs/decisions/2026-12-01-extract-update-supersede.md`.
+- A failed extraction no longer ends as `completed`. A provider failure, a reply cut at the token limit (`max_tokens`, `length`), or a job where every action fails makes the queue retry. After 3 tries the job is `failed` with the error. The usage row has an `error` column. Decision: `docs/decisions/2026-11-30-extract-failure-retry.md`.
+
+### Fixed (Stop hook)
+
+- The Stop hook sends each user and assistant text after the last Stop of the session, whole. Before this change, it sent only the last 4 texts, each cut at 2,000 characters, so a turn with many tool calls lost the user message. A long turn goes in 2 or more requests of at most 8,000 characters. `MEMORIES_EXTRACT_TAIL_LINES` and `MEMORIES_EXTRACT_MSG_PAIRS` are removed; `MEMORIES_EXTRACT_MAX_PARTS` (default 8) is new.
+- A request that no backend takes (no reply, HTTP 5xx, or 429/503 after the retries) goes to `~/.config/memories/spool/`. The next Stop hook sends it again. A resend after a timeout can run a second job for the same text.
+- The Codex Stop hook reads the Codex transcript (`response_item` messages). Before this change, it sent only `last_assistant_message`.
+
+### Security
+
+- The hooks and the stdio MCP server read a project `.memories/backends.yaml` only when `~/.config/memories/trusted-projects` lists the project folder. Before this change, a cloned repository could send the API key and the transcripts to another host. A project file can use only `${MEMORIES_*}` variables. If you use a project file, add its folder to `trusted-projects`.
+
+### Fixed
+
+- The hooks no longer use a generic folder name (`user`, `projects`, `home`, `src`, the login name) as the project name. A cloud session in `/home/user` wrote all memories to `claude-code/user`. The hooks now use `MEMORIES_PROJECT`, the git root, the only repository below the folder, or the repository that the session touches most. Otherwise they write to `{client}/_unscoped` and log a warning. `memory-commit.sh` now uses the same rule as the other hooks. Recall in a folder with 2 or more repositories searches each repository.
+- The keyword (BM25) side of the search removes punctuation at the two ends of each token, in stored texts and in queries. Before this change, the query `61734` did not match the stored text "port 61734.". This differs from v5.19.0. Production needs one keyword pass after the deploy, so that the stored keyword vectors use the new tokens. Decision: `docs/decisions/2026-12-01-keyword-token-punctuation.md`.
+- `POST /memory/deduplicate` leaves archived records out of its scan. Before this change, the archived old record of a supersede and its active replacement made a pair, and the dedup removed the active record. Under the write lock, the dedup checks the text and `updated_at` of each record against the scan, and keeps a record that changed. Decision: `docs/decisions/2026-12-01-dedup-skips-archived.md`.
+- A removed worktree below `<repo>/.claude/worktrees/` gives the project name `<repo>`, not the worktree name.
+- `POST /memory/delete-by-prefix` and `DELETE /memories?source=` stop at a `/` boundary. Before this change, a delete of `claude-code/memories` also deleted `claude-code/memories-site`. The MCP tool `memory_delete_by_source` refuses a prefix with no `/`, shows the dry-run count first, and deletes only with `confirm: true`. Decision: `docs/decisions/2026-11-30-prefix-delete-boundary.md`.
+- The server does not start when the Qdrant collection is empty and `state.db` counts records. The migration stops when `state.db` has no migration hash and `memories_v2` holds points. `GET /health/ready` compares the Qdrant count with the catalog count and answers 503 on a mismatch that stays for 3 reads. The container health check reads `/health`, so this route does not make the container unhealthy. Decision: `docs/decisions/2026-11-30-empty-store-checks.md`.
+
+### Changed
+
+- **A prune archives and does not delete.** `POST /maintenance/prune` and the scheduled prune set `archived: true` and `_prune_archived_at` on each candidate. `PATCH /memory/{id}` with `archived: false` brings a memory back. A decision or a learning is never a candidate. One run archives at most 500 memories. Before this change, each weekly run permanently deleted the candidates.
+- **The scheduled prune and the scheduled consolidation are off by default.** Set `MAINTENANCE_PRUNE=true` or `MAINTENANCE_CONSOLIDATION=true` to start them. With `MAINTENANCE_ENABLED=true` and no other setting, only the conflict queue runs. If your install used the scheduled consolidation or prune, add the new settings to keep them. Decision record: `docs/decisions/2026-11-29-prune-archives.md`.
 - The image sets `ORT_DISABLE_TELEMETRY=1`. This is a second guard next to the explicit telemetry disable in the server code.
+
+### Fixed (CLI)
+
+- The CLI reads the v6 reply fields. `delete-by`, `batch delete` and `batch upsert` show the real counts. `backup create` shows the backup path and sends `--prefix` as the query parameter. `backup list` shows the backup time, and `backup restore` shows the total of memories. `upsert` shows "Updated" for an update. `admin deduplicate` shows the pairs found and the removed count.
+- `admin prune` and `admin consolidate` have `--dry-run/--execute` (default `--dry-run`). Before this change, they always ran a dry run and showed "Pruned 0 entries" or "Consolidation complete".
+- The SDK calls `supersede` and `rename_folder` send `new_text`, `old_name` and `new_name`. Before this change, the server answered 422.
+- The v6 server has no Cloud Sync. The `sync` commands now say so, and send `--confirm` as the query parameter.
+- HTTP 401 gives a clear message: the server refused the API key, and where to put a rotated key. Other 4xx replies show the server `detail`.
+- The CLI tests use the reply shapes of the v6 server.
+
+### Security (client files)
+
+- The installers (`memories-mcp init` and `integrations/claude-code/install.sh`) write `~/.config/memories/env`, `~/.claude/settings.json`, the Cursor `mcp.json` and the other JSON files with mode 0600. They also set 0600 on a file that exists. `memories config set` writes `config.json` with mode 0600.
+- The env file uses single quotes, so a key with `$`, `"`, `\` or a backtick stays literal for bash and for `docker compose --env-file`. The installers refuse a value with a single quote or a line break. An env file from an earlier version keeps its double quotes until you edit it.
+- `memories config show` and `memories config set api_key` show only the first 8 characters of the key, also in JSON output and in a pipe.
+
+### Documentation
+
+- `README.md` and `GETTING_STARTED.md` no longer tell you to set `PROJECT_PROMOTION_MODE=shadow`. The v6 server stops at start with `shadow` or `auto`.
+- The Cloud Sync pages say that the v6 server has no Cloud Sync (`README.md`, `docs/cloud-sync.md`, `docs/api.md`, `docs/api-coverage.md`, `docs/architecture.md`).
+- `docs/api.md` has an index of all 97 served routes. The OpenAPI file is at `/openapi.json` (there is no `/docs` page), and the audit route is `GET /audit` (not `/audit/log`).
+- `docs/rust-rewrite/search-routes.md` says that search uses the feedback scores, writes the usage rows and keeps the link graph.
+- `docs/rust-rewrite/configuration.md` and `config.rs` list `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `METRICS_HISTORY_INTERVAL_SEC`, `METRICS_HISTORY_DAYS`, `MEMORIES_KEYWORD_REFRESH_CHECK_SEC` and `MEMORIES_KEYWORD_REFRESH_MIN_GAP_SEC`.
+- The release-process decision of 2026-06-10 is marked superseded: a PR goes into `main`, not into `develop`.
+- The release steps (`docs/rust-rewrite/cutover-runbook.md`) have a new step: each `memories-mcp` release changes the pin `MEMORIES_MCP_V` in `claude-cloud-setup/build.sh`. The cloud setup no longer runs an unpinned `npx memories-mcp`.
 
 ## [6.0.0] - 2026-11-24
 

@@ -58,6 +58,27 @@ pub enum ProviderError {
     Parse(String),
 }
 
+impl ProviderError {
+    /// A transport error, or the HTTP rule of [`retryable`]: another try can work.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::Transport(_) => true,
+            Self::Status { status, .. } => matches!(status, 408 | 409 | 429) || *status >= 500,
+            _ => false,
+        }
+    }
+}
+
+/// A reply that the provider cut at its token limit is not a complete reply.
+fn cut(reason: &Value, limit: &str) -> Result<(), ProviderError> {
+    if reason.as_str() == Some(limit) {
+        return Err(ProviderError::Parse(format!(
+            "reply cut at the token limit ({limit})"
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 enum Kind {
     Anthropic {
@@ -359,6 +380,7 @@ impl Provider {
                         req.json(&body)
                     })
                     .await?;
+                cut(&reply["stop_reason"], "max_tokens")?;
                 let blocks = reply["content"]
                     .as_array()
                     .ok_or_else(|| ProviderError::Parse("no content list".into()))?;
@@ -393,6 +415,7 @@ impl Provider {
                 let reply = self
                     .send_json(|| self.http.post(&url).bearer_auth(api_key).json(&body))
                     .await?;
+                cut(&reply["choices"][0]["finish_reason"], "length")?;
                 let msg = &reply["choices"][0]["message"];
                 if msg.is_null() {
                     return Err(ProviderError::Parse("no choices[0].message".into()));
@@ -420,6 +443,7 @@ impl Provider {
                 });
                 let url = format!("{base_url}/api/generate");
                 let reply = self.send_json(|| self.http.post(&url).json(&body)).await?;
+                cut(&reply["done_reason"], "length")?;
                 Ok(Completion {
                     text: reply["response"]
                         .as_str()
@@ -674,6 +698,56 @@ mod tests {
             .unwrap();
         let r = p.complete("s", "u").await;
         (server, r)
+    }
+
+    /// Finding 4 (2026-11-30): a reply cut at the token limit is a parse
+    /// error, not a short reply.
+    #[tokio::test]
+    async fn a_reply_cut_at_the_token_limit_is_a_parse_error() {
+        let cut = "[{\"action\": \"ADD\", \"fact_index\": 0}, {\"action\": \"UPD";
+        let cases = [
+            (
+                vec![("EXTRACT_PROVIDER", "ollama")],
+                "OLLAMA_URL",
+                json!({"response": cut, "done": true, "done_reason": "length"}),
+            ),
+            (
+                vec![
+                    ("EXTRACT_PROVIDER", "anthropic"),
+                    ("ANTHROPIC_API_KEY", "k"),
+                ],
+                "ANTHROPIC_BASE_URL",
+                json!({"content": [{"type": "text", "text": cut}], "stop_reason": "max_tokens"}),
+            ),
+            (
+                vec![("EXTRACT_PROVIDER", "openai"), ("OPENAI_API_KEY", "k")],
+                "OPENAI_BASE_URL",
+                json!({"choices": [{"message": {"content": cut}, "finish_reason": "length"}]}),
+            ),
+        ];
+        for (mut env, url_var, body) in cases {
+            let server = ReplayServer::start(vec![(200, body)], vec![]).await;
+            let url = server.base_url();
+            env.push((url_var, &url));
+            let p = make(&env).unwrap().unwrap();
+            let r = p.complete("s", "u").await;
+            assert!(
+                matches!(&r, Err(ProviderError::Parse(m)) if m.contains("token limit")),
+                "{url_var}: {r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn retryable_errors_follow_the_http_rule() {
+        let status = |s| ProviderError::Status {
+            status: s,
+            body: String::new(),
+        };
+        assert!(status(529).is_retryable() && status(429).is_retryable());
+        assert!(!status(400).is_retryable());
+        assert!(ProviderError::Transport("reset".into()).is_retryable());
+        assert!(!ProviderError::Parse("x".into()).is_retryable());
     }
 
     #[tokio::test]

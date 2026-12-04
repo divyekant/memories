@@ -220,10 +220,12 @@ async fn not_found_method_not_allowed_and_not_ported() {
 #[tokio::test]
 async fn trailing_slash_redirects_with_307() {
     let st = admin_state();
+    // A relative Location: a client keeps its own scheme and host, so an
+    // https client does not send its key over http (finding 39).
     for (path, location) in [
-        ("/health/", "http://testserver/health"),
-        ("/stats/?a=1", "http://testserver/stats?a=1"),
-        ("/memory/12/", "http://testserver/memory/12"),
+        ("/health/", "/health"),
+        ("/stats/?a=1", "/stats?a=1"),
+        ("/memory/12/", "/memory/12"),
     ] {
         let r = send(&st, get(path, Some("wrong"))).await;
         assert_eq!(r.status, StatusCode::TEMPORARY_REDIRECT, "{path}");

@@ -81,6 +81,7 @@ try {
   await call("delete", "memory_delete", { id: b });
   await call("delete-batch", "memory_delete_batch", { ids: [c, d] });
   await call("delete-by-source", "memory_delete_by_source", { source: `${SRC}/old` });
+  await call("delete-by-source-confirm", "memory_delete_by_source", { source: `${SRC}/old`, confirm: true });
   await call("count-end", "memory_count", { source: SRC });
 } finally {
   await client.close();

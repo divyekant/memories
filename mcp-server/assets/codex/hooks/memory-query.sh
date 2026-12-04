@@ -60,7 +60,8 @@ MEMORIES_USAGE_CLIENT=$(_memory_client_prefix 2>/dev/null || echo "codex")
 MEMORIES_USAGE_SESSION_ID="$SESSION_ID"
 MEMORIES_USAGE_INVOCATION="$MEMORIES_HOOK_NAME"
 MEMORIES_USAGE_SOURCE="hook:$MEMORIES_USAGE_CLIENT:$MEMORIES_HOOK_NAME"
-PROJECT=$(_memories_resolve_project "${CWD:-}" 2>/dev/null || basename "${CWD:-}")
+PROJECT=$(_memories_resolve_project "${CWD:-}" "$(printf '%s' "${INPUT:-}" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)" 2>/dev/null || true)
+[ "$PROJECT" = "_unscoped" ] && MEMORIES_SOURCE_PREFIXES=$(_memories_expand_prefixes "$MEMORIES_SOURCE_PREFIXES" "$(_memories_resolve_projects "${CWD:-}")") || true
 if [ -z "$PROJECT" ] || [ "$PROJECT" = "/" ] || [ "$PROJECT" = "." ]; then
   PROJECT=""
 fi
@@ -215,7 +216,10 @@ QUERY_PROMPT=$(printf '%s' "$PROMPT" | _memories_query_text)
 PROMPT_LOWER=$(printf '%s' "$QUERY_PROMPT" | tr '[:upper:]' '[:lower:]')
 ACTIVE_SEARCH_REQUIRED=0
 ACTIVE_SEARCH_PATTERN="$(_active_search_pattern)"
-if printf '%s' "$PROMPT_LOWER" | grep -qiE "$ACTIVE_SEARCH_PATTERN"; then
+# Finding 17: the earlier-work pattern does not apply to a machine prompt.
+MACHINE_PROMPT=0
+declare -F _memories_is_machine_prompt >/dev/null && _memories_is_machine_prompt "$PROMPT" && MACHINE_PROMPT=1
+if [ "$MACHINE_PROMPT" != "1" ] && printf '%s' "$PROMPT_LOWER" | grep -qiE "$ACTIVE_SEARCH_PATTERN"; then
   ACTIVE_SEARCH_REQUIRED=1
 fi
 
@@ -304,7 +308,9 @@ queue_search() {
 }
 
 # Strategy A: enriched unscoped (cross-project, semantic)
-if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ]; then
+SEARCH_ALL_PROJECTS=false
+declare -F _memories_search_all_projects >/dev/null && _memories_search_all_projects && SEARCH_ALL_PROJECTS=true
+if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$SEARCH_ALL_PROJECTS" = "true" ]; then
   queue_search "$ENRICHED_QUERY" "" 6 0.30
 fi
 
@@ -313,7 +319,10 @@ SCOPED_PREFIX_LIST=""
 if [ -n "$PROJECT" ]; then
   IFS=',' read -r -a prefix_templates <<< "$MEMORIES_SOURCE_PREFIXES"
   for raw_prefix in "${prefix_templates[@]}"; do
-    prefix=$(printf '%s' "$raw_prefix" | sed "s/{project}/$PROJECT/g" | xargs)
+    # Bash expansion, not sed and xargs: a folder name with &, / or a quote stays as it is.
+    prefix="${raw_prefix//\{project\}/$PROJECT}"
+    prefix="${prefix#"${prefix%%[![:space:]]*}"}"
+    prefix="${prefix%"${prefix##*[![:space:]]}"}"
     [ -z "$prefix" ] && continue
     queue_search "$ENRICHED_QUERY" "$prefix" "$MEMORIES_QUERY_SCOPED_K" "$MEMORIES_QUERY_SCOPED_THRESHOLD"
     [ -n "$SCOPED_PREFIX_LIST" ] && SCOPED_PREFIX_LIST="$SCOPED_PREFIX_LIST, "
@@ -372,7 +381,7 @@ else
 fi
 
 # Fallback if dual strategy returns empty
-if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$RESULTS_JSON" = "[]" ]; then
+if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$SEARCH_ALL_PROJECTS" = "true" ] && [ "$RESULTS_JSON" = "[]" ]; then
   SEARCH_INDEX=$((SEARCH_INDEX + 1))
   FALLBACK_RESPONSE=$(search_memories "$QUERY_TEXT" "" "$MEMORIES_QUERY_FALLBACK_K" "$MEMORIES_QUERY_FALLBACK_THRESHOLD")
   _note_search_reachability "$FALLBACK_RESPONSE"
@@ -381,6 +390,14 @@ if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$RESULTS_JSON" = "[]" ]; then
 fi
 if [ "$PROJECT_CONTEXT_ACTIVE" = "true" ]; then
   RESULTS_JSON=$(printf '%s' "$RESULTS_JSON" | _memories_label_project_results "$PROJECT_CONTEXT_ID" 2>/dev/null) || RESULTS_JSON="[]"
+fi
+
+# Finding 17: give each memory as text once in a session. A pointer line
+# (active search) gives no text, so it does not count.
+INJECTED_SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // .sessionId // empty' 2>/dev/null || true)
+if [ "$ACTIVE_SEARCH_REQUIRED" != "1" ] && [ -n "$INJECTED_SESSION_ID" ] && declare -F _memories_drop_injected >/dev/null; then
+  NEW_RESULTS_JSON=$(printf '%s' "$RESULTS_JSON" | _memories_drop_injected "$INJECTED_SESSION_ID" 2>/dev/null) && RESULTS_JSON="$NEW_RESULTS_JSON"
+  printf '%s' "$RESULTS_JSON" | _memories_record_injected "$INJECTED_SESSION_ID" 2>/dev/null || true
 fi
 
 SEARCH_BACKEND_DOWN=false
@@ -454,7 +471,9 @@ fi
 # (prior-work prompts); candidate matches alone get the memories block with a
 # short preamble; nothing matched gets a 1-2 line reminder. Keeps per-prompt
 # token cost proportional to need.
-PLAYBOOK_MODE=$(_playbook_injection_mode "$QUERY_PROMPT" "$CANDIDATE_COUNT")
+PLAYBOOK_PROMPT="$QUERY_PROMPT"
+[ "$MACHINE_PROMPT" = "1" ] && PLAYBOOK_PROMPT=""
+PLAYBOOK_MODE=$(_playbook_injection_mode "$PLAYBOOK_PROMPT" "$CANDIDATE_COUNT")
 
 if [ "$PLAYBOOK_MODE" = "minimal" ]; then
   _log_info "Playbook gate: minimal reminder (candidates=$CANDIDATE_COUNT, prompt ${#PROMPT} chars)"

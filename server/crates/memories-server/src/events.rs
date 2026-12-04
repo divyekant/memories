@@ -41,15 +41,15 @@ const WEBHOOK_RETRY_DELAY: Duration = Duration::from_secs(1);
 /// drops the oldest events when 256 wait (a warning in the log).
 const WEBHOOK_CALLS: usize = 32;
 
-/// `_event_visible_to`: a scoped key sees the events of its sources, and
-/// the events with no source.
+/// `_event_visible_to`: a scoped key sees the events of its sources. An
+/// event with no source goes only to an admin role (Python sent it to each key).
 fn visible(auth: &AuthContext, data: &Value) -> bool {
     if auth.prefixes.is_none() {
         return true;
     }
     match data.get("source") {
         Some(Value::String(s)) if !s.is_empty() => auth.can_read(s),
-        _ => true,
+        _ => auth.role == "admin",
     }
 }
 
@@ -333,14 +333,19 @@ mod tests {
     }
 
     #[test]
-    fn scoped_keys_see_their_sources_and_events_with_no_source() {
+    fn scoped_keys_see_only_their_sources() {
         let mut ro = AuthContext::unrestricted();
         ro.role = "read-only".into();
         ro.prefixes = Some(vec!["claude-code/".into()]);
         assert!(visible(&ro, &json!({"source": "claude-code/x"})));
         assert!(!visible(&ro, &json!({"source": "codex/x"})));
-        assert!(visible(&ro, &json!({"source": ""})));
-        assert!(visible(&ro, &json!({"job_id": "j"})));
+        assert!(!visible(&ro, &json!({"source": ""})));
+        assert!(!visible(&ro, &json!({"job_id": "j"})));
+        let mut admin = ro.clone();
+        admin.role = "admin".into();
+        admin.prefixes = Some(vec![]);
+        assert!(visible(&admin, &json!({"job_id": "j"})));
+        assert!(visible(&admin, &json!({"source": "codex/x"})));
         assert!(visible(
             &AuthContext::unrestricted(),
             &json!({"source": "codex/x"})

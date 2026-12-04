@@ -125,6 +125,23 @@ PY
 
 status=0
 check() {
+  # Rust adds the keys gated and failed to /metrics/extraction-quality. The bulk
+  # case quality-new-keys checks them (docs/decisions/2026-11-30-*).
+  .venv/bin/python - "$work/$1.out.ndjson" <<'PY'
+import json, sys
+path = sys.argv[1]
+rows = [json.loads(line) for line in open(path)]
+for r in rows:
+    body = r.get("response", {}).get("body")
+    if r.get("name") == "metrics-extraction-quality" and isinstance(body, dict):
+        for part in [body.get("totals")] + list((body.get("by_source") or {}).values() if isinstance(body.get("by_source"), dict) else body.get("by_source") or []):
+            if isinstance(part, dict):
+                part.pop("gated", None)
+                part.pop("failed", None)
+with open(path, "w") as f:
+    for r in rows:
+        f.write(json.dumps(r, ensure_ascii=False) + "\n")
+PY
   .venv/bin/python -m parity diff --only "$2" parity/golden/golden.ndjson "$work/$1.out.ndjson" || status=1
 }
 

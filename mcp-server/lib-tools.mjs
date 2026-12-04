@@ -322,10 +322,50 @@ export function loadProjectDeclaration(options = {}) {
   }
 }
 
-function interpolateConfigValue(value) {
+function interpolateConfigValue(value, strict = false) {
   const text = value || "";
   const match = text.match(/\$\{(\w+)\}/);
-  return match ? (process.env[match[1]] || text) : text;
+  if (!match || (strict && !match[1].startsWith("MEMORIES_"))) return text;
+  return process.env[match[1]] || text;
+}
+
+/**
+ * A project .memories/backends.yaml can change the backend URL and the API
+ * key. Read it only when ~/.config/memories/trusted-projects lists the folder
+ * (one absolute path on each line).
+ */
+export function projectBackendsTrusted(dir) {
+  const home = process.env.HOME || "";
+  const list = path.join(home, ".config", "memories", "trusted-projects");
+  let real;
+  try {
+    real = fs.realpathSync(dir);
+  } catch {
+    return false;
+  }
+  if (!fs.existsSync(list)) return false;
+  return fs.readFileSync(list, "utf8").split("\n").some((line) => {
+    const entry = line.replace(/#.*/, "").trim().replace(/^~(?=\/|$)/, home);
+    if (!entry) return false;
+    try {
+      return fs.realpathSync(entry) === real;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function backendConfigPaths(cwd) {
+  const explicitFile = process.env.MEMORIES_BACKENDS_FILE;
+  if (explicitFile) return [explicitFile];
+  const paths = [];
+  if (projectBackendsTrusted(cwd)) paths.push(path.join(cwd, ".memories", "backends.yaml"));
+  paths.push(path.join(process.env.HOME || "", ".config", "memories", "backends.yaml"));
+  return paths;
+}
+
+function isProjectConfigPath(configPath, cwd) {
+  return !process.env.MEMORIES_BACKENDS_FILE && configPath === path.join(cwd, ".memories", "backends.yaml");
 }
 
 /**
@@ -343,21 +383,15 @@ export function loadBackendConfig({ cwd = process.cwd(), url, apiKey, skipFileCo
     };
   }
 
-  const explicitFile = process.env.MEMORIES_BACKENDS_FILE;
-  const configPaths = explicitFile
-    ? [explicitFile]
-    : [
-        path.join(cwd, ".memories", "backends.yaml"),
-        path.join(process.env.HOME || "", ".config", "memories", "backends.yaml"),
-      ];
+  const configPaths = backendConfigPaths(cwd);
 
   for (const configPath of configPaths) {
     if (!fs.existsSync(configPath)) continue;
     const raw = yaml.load(fs.readFileSync(configPath, "utf8"));
     const backends = Object.entries(raw.backends || {}).map(([name, cfg]) => ({
       name,
-      url: interpolateConfigValue(cfg.url || ""),
-      apiKey: interpolateConfigValue(cfg.api_key || ""),
+      url: interpolateConfigValue(cfg.url || "", isProjectConfigPath(configPath, cwd)),
+      apiKey: interpolateConfigValue(cfg.api_key || "", isProjectConfigPath(configPath, cwd)),
       scenario: cfg.scenario || "",
     }));
     return { backends, routing: raw.routing || {}, configOrigin: configPath, configured: true };
@@ -392,12 +426,7 @@ function loadStrictBackendConfig({ cwd = process.cwd(), url, apiKey, skipFileCon
   }
 
   const explicitFile = process.env.MEMORIES_BACKENDS_FILE;
-  const configPaths = explicitFile
-    ? [explicitFile]
-    : [
-        path.join(cwd, ".memories", "backends.yaml"),
-        path.join(process.env.HOME || "", ".config", "memories", "backends.yaml"),
-      ];
+  const configPaths = backendConfigPaths(cwd);
   const configPath = configPaths.find((candidate) => fs.existsSync(candidate));
   if (!configPath) {
     if (explicitFile) {
@@ -434,8 +463,8 @@ function loadStrictBackendConfig({ cwd = process.cwd(), url, apiKey, skipFileCon
       }
       return {
         name,
-        url: interpolateConfigValue(cfg.url || ""),
-        apiKey: interpolateConfigValue(cfg.api_key || ""),
+        url: interpolateConfigValue(cfg.url || "", isProjectConfigPath(configPath, cwd)),
+        apiKey: interpolateConfigValue(cfg.api_key || "", isProjectConfigPath(configPath, cwd)),
         scenario: cfg.scenario || "",
       };
     });
@@ -655,6 +684,8 @@ export async function resolveProjectContext(options = {}) {
 
 // -- Server factory -----------------------------------------------------------
 
+const BACKEND_TIMEOUT_MS = 15000;
+
 export function buildServer({ url, apiKey, client, fetchImpl, skipFileConfig = false, version, cwd = process.cwd() } = {}) {
   const fetchFn = fetchImpl || fetch;
   const projectDeclaration = loadProjectDeclaration(cwd);
@@ -700,7 +731,13 @@ export function buildServer({ url, apiKey, client, fetchImpl, skipFileConfig = f
     if (sessionId) headers["X-Memories-Session-Id"] = sessionId;
     // redirect:"manual" — following a 301/302 re-issues POST as GET (fetch spec),
     // which the POST-only backend rejects with an opaque 405. Fail loudly instead.
-    const response = await fetchFn(fullUrl, { ...options, headers: { ...headers, ...options.headers }, redirect: "manual" });
+    // A backend that does not answer must not hang the tool call.
+    const response = await fetchFn(fullUrl, {
+      signal: AbortSignal.timeout(BACKEND_TIMEOUT_MS),
+      ...options,
+      headers: { ...headers, ...options.headers },
+      redirect: "manual",
+    });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("location") || "unknown";
       throw new Error(
@@ -1434,13 +1471,26 @@ export function buildServer({ url, apiKey, client, fetchImpl, skipFileConfig = f
 
   server.tool(
     "memory_delete_by_source",
-    "Delete all memories whose source starts with a given prefix. Returns count of deleted. Use for bulk cleanup of an entire source/project.",
+    "Delete all memories under a source prefix: the exact source and each source below it at a '/' boundary ('a/b' matches 'a/b' and 'a/b/c', not 'a/bc'). The first call returns the count only. Call again with confirm: true to delete. The server makes a snapshot before the delete.",
     {
-      source: z.string().min(1).describe("Source prefix to match (e.g. 'old-project/' deletes all memories from that project)"),
+      source: z.string().min(1)
+        .refine((s) => s.includes("/") && /[^/]/.test(s), "The prefix must have a '/' and a name, for example 'claude-code/old-project'.")
+        .describe("Source prefix to match (e.g. 'claude-code/old-project' deletes all memories of that project)"),
+      confirm: z.boolean().optional().describe("Set true to delete. Without it, the tool returns the count only."),
     },
-    async ({ source }) => {
-      // Auto-snapshot before bulk delete (no opt-out for agents)
-      await memoriesRequest("/snapshots", { method: "POST" }, "manage");
+    async ({ source, confirm }) => {
+      if (!confirm) {
+        const dry = await memoriesRequest("/memory/delete-by-prefix", {
+          method: "POST",
+          body: JSON.stringify({ source_prefix: source, dry_run: true }),
+        }, "manage");
+        return {
+          content: [{
+            type: "text",
+            text: `${dry.count ?? 0} memories match source prefix "${source}". Nothing is deleted. Call again with confirm: true to delete them.`,
+          }],
+        };
+      }
 
       const data = await memoriesRequest(`/memories?source=${encodeURIComponent(source)}`, {
         method: "DELETE",

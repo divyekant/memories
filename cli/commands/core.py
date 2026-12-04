@@ -216,7 +216,7 @@ def upsert(ctx, text, source, key):
 
     def human(d):
         mid = d.get("id", "?")
-        action = "Updated" if d.get("updated", False) else "Created"
+        action = "Updated" if d.get("action") == "updated" else "Created"
         click.secho(f"{action} memory #{mid}", fg="green")
 
     ctx.fmt.echo(data, human)

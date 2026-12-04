@@ -284,8 +284,13 @@ test_claude_memory_hooks.py::test_hooks_json_posttooluse_matcher_is_server_name_
 test_claude_memory_hooks.py::test_memory_query_injected_context_uses_name_agnostic_toolsearch	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_memory_recall_injected_context_uses_name_agnostic_toolsearch	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_timeout_never_trips_the_breaker	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_connect_timeout_trips_the_breaker	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_every_hook_curl_call_has_a_connect_timeout	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_api_key_is_not_in_the_curl_arguments	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_health_probe_connect_timeout_opens_the_breaker	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_session_start_health_timeout_is_not_reported_unreachable	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_session_start_connection_failure_is_reported_unreachable	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_prompt_search_connect_timeout_reports_down	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_prompt_search_timeout_reports_slow_not_down	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_extract_retries_in_background_when_queue_is_full	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_codex_breaker_names_with_punctuation_are_collision_free	client			tests a client with a fake server; parity/clients.py runs the client live
@@ -298,6 +303,24 @@ test_claude_memory_hooks.py::test_repo_hooks_stand_down_when_the_plugin_is_insta
 test_claude_memory_hooks.py::test_repo_hooks_stand_down_for_installer_written_hooks_too	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_repo_wiring_omits_the_config_guard	client			tests a client with a fake server; parity/clients.py runs the client live
 test_claude_memory_hooks.py::test_env_file_does_not_clobber_environment_supplied_url	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_untrusted_project_backends_file_gets_no_request	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_trusted_project_backends_file_resolves_only_memories_variables	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_stop_hook_sends_the_user_message_and_each_reply_whole	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_stop_hook_sends_only_the_new_turn	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_failed_extract_goes_to_the_spool_and_is_sent_at_the_next_start	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_claude_code_hooks_send_client_and_session_headers	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_recall_prefix_keeps_ampersand_and_quote	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memories_url_trailing_slash_is_stripped	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_tool_observe_hook_is_removed	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_client_log_has_a_size_limit	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memory_query_does_not_inject_the_same_memory_twice_in_one_session	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memory_query_pointer_lines_do_not_count_as_injected	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memory_query_record_resets_after_compaction	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memory_query_injected_record_keeps_a_size_limit	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memory_guard_blocks_only_the_memory_md_that_memories_owns	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_auto_memory_dir_matches_the_claude_code_folder_name	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memory_recall_and_rehydrate_use_the_same_memory_folder	client			tests a client with a fake server; parity/clients.py runs the client live
+test_claude_memory_hooks.py::test_memory_query_record_resets_at_session_start_compact	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_admin_commands.py::TestAdminStats::test_stats	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_admin_commands.py::TestAdminHealth::test_health	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_admin_commands.py::TestAdminHealth::test_health_connection_error	client			tests a client with a fake server; parity/clients.py runs the client live
@@ -427,9 +450,27 @@ test_cli_output.py::TestOutputFormatter::test_echo_error_pretty_mode	client			te
 test_cli_sync_commands.py::TestSyncStatus::test_status	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_sync_commands.py::TestSyncUpload::test_upload	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_sync_commands.py::TestSyncSnapshots::test_snapshots	client			tests a client with a fake server; parity/clients.py runs the client live
-test_cli_sync_commands.py::TestSyncSnapshots::test_snapshots_empty	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_sync_commands.py::TestSyncDownload::test_download_with_confirm	client			tests a client with a fake server; parity/clients.py runs the client live
 test_cli_sync_commands.py::TestSyncRestore::test_restore	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_delete_by_source_reports_deleted_count	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_delete_by_prefix_reports_deleted_count	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_backup_create_reports_path_and_sends_prefix_as_query	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_backup_list_shows_created_time	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_backup_restore_reports_total	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_prune_dry_run_by_default_reports_candidates	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_prune_execute_sends_dry_run_false_and_reports_pruned	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_consolidate_reports_clusters_and_honours_execute	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_deduplicate_reports_pairs_and_removed	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_upsert_reports_action	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_batch_delete_reports_deleted_count	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_batch_upsert_reports_created_and_updated	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_supersede_and_rename_folder_send_v6_fields	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_sync_says_the_server_has_no_cloud_sync	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_sync_status_says_the_server_has_no_cloud_sync	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_sync_download_sends_confirm_as_query	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_401_gives_a_clear_message	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_config_show_masks_the_key_in_json	client			tests a client with a fake server; parity/clients.py runs the client live
+test_cli_v6_replies.py::test_write_config_is_owner_only	client			tests a client with a fake server; parity/clients.py runs the client live
 test_client_sdk.py::TestLinkMethods::test_add_link	client			tests a client with a fake server; parity/clients.py runs the client live
 test_client_sdk.py::TestLinkMethods::test_get_links	client			tests a client with a fake server; parity/clients.py runs the client live
 test_client_sdk.py::TestLinkMethods::test_remove_link	client			tests a client with a fake server; parity/clients.py runs the client live
@@ -531,6 +572,8 @@ test_container_config.py::test_standalone_compose_probe_works_on_both_images	too
 test_container_config.py::test_compose_builds_rust_server	tool			tests a tool that stays after the cutover
 test_container_config.py::test_compose_sets_memory_and_allocator_guardrails	tool			tests a tool that stays after the cutover
 test_container_config.py::test_compose_supports_extraction_env_passthrough	tool			tests a tool that stays after the cutover
+test_container_config.py::test_compose_gives_the_server_time_to_finish_jobs_at_stop	tool			tests a tool that stays after the cutover
+test_container_config.py::test_compose_rotates_container_logs	tool			tests a tool that stays after the cutover
 test_deferred_persist.py::test_many_writes_make_few_saves	internals			calls Python code with no HTTP request: memory_engine.py
 test_deferred_persist.py::test_close_writes_pending_work	internals			calls Python code with no HTTP request: memory_engine.py
 test_deferred_persist.py::test_backup_includes_pending_writes	internals			calls Python code with no HTTP request: memory_engine.py
@@ -865,6 +908,7 @@ test_installer.py::test_opencode_uninstall_removes_only_memories_entries	client	
 test_installer.py::test_opencode_uninstall_preserves_unmarked_local_memories_mcp_config	client			tests a client with a fake server; parity/clients.py runs the client live
 test_installer.py::test_opencode_uninstall_preserves_custom_memories_mcp_config	client			tests a client with a fake server; parity/clients.py runs the client live
 test_installer.py::test_opencode_uninstall_removes_stale_memories_plugin_paths	client			tests a client with a fake server; parity/clients.py runs the client live
+test_installer.py::test_claude_install_writes_key_files_owner_only_with_safe_quoting	client			tests a client with a fake server; parity/clients.py runs the client live
 test_key_store.py::TestPrincipalIdMigration::test_backfills_existing_rows_from_pre_feature_schema	internals			calls Python code with no HTTP request: key_store.py
 test_key_store.py::TestPrincipalIdMigration::test_invalid_legacy_display_name_backfills_to_null	internals			calls Python code with no HTTP request: key_store.py
 test_key_store.py::TestPrincipalIdMigration::test_startup_normalizes_invalid_backfill_but_preserves_valid_principal	internals			calls Python code with no HTTP request: key_store.py
@@ -1404,7 +1448,7 @@ test_parity_kit.py::test_corpus_decision_uses_the_tie_rule_and_spares_the_highes
 test_parity_kit.py::test_corpus_check_tolerates_search_order_but_not_other_changes	tool			tests a tool that stays after the cutover
 test_parity_kit.py::test_corpus_check_compares_similar_text_and_candidate_sources	tool			tests a tool that stays after the cutover
 test_parity_kit.py::test_intended_difference_replaces_the_python_reply	tool			tests a tool that stays after the cutover
-test_parity_kit.py::test_intended_differences_name_bulk_cases_only	tool			tests a tool that stays after the cutover
+test_parity_kit.py::test_intended_differences_name_known_cases	tool			tests a tool that stays after the cutover
 test_parity_kit.py::test_live_probes_and_agreement	tool			tests a tool that stays after the cutover
 test_periodic_trim.py::test_periodic_memory_trim_calls_trimmer	internals			calls Python code with no HTTP request: app.py
 test_phase0_trust_fixes.py::TestEventSourceOnUpdate::test_update_event_includes_source	internals			calls Python code with no HTTP request: app.py, audit_log.py, event_bus.py, key_store.py, llm_extract.py, memory_engine.py, usage_tracker.py
@@ -1647,6 +1691,13 @@ test_query_intent.py::TestEndToEndClassification::test_last_week_produces_valid_
 test_query_intent.py::TestEndToEndClassification::test_recency_only_sets_weight_no_dates	internals			calls Python code with no HTTP request: app.py, query_intent.py
 test_query_intent.py::TestEndToEndClassification::test_multiple_temporal_signals_first_wins	internals			calls Python code with no HTTP request: app.py, query_intent.py
 test_query_intent.py::TestEndToEndClassification::test_classify_with_no_reference_date_uses_now	internals			calls Python code with no HTTP request: app.py, query_intent.py
+test_recall_scope_machine_prompts.py::test_machine_prompt_gets_no_pointer_frame_or_mandate	internals			calls Python code with no HTTP request: test helpers
+test_recall_scope_machine_prompts.py::test_person_prompt_with_the_same_words_keeps_the_frame	internals			calls Python code with no HTTP request: test helpers
+test_recall_scope_machine_prompts.py::test_relay_with_a_person_message_is_a_person_prompt	internals			calls Python code with no HTTP request: test helpers
+test_recall_scope_machine_prompts.py::test_named_project_gets_no_other_project_results_by_default	internals			calls Python code with no HTTP request: test helpers
+test_recall_scope_machine_prompts.py::test_setting_brings_other_project_results_back	internals			calls Python code with no HTTP request: test helpers
+test_recall_scope_machine_prompts.py::test_no_project_name_keeps_the_search_of_all_projects	internals			calls Python code with no HTTP request: test helpers
+test_recall_scope_machine_prompts.py::test_session_start_fallback_stays_in_the_project_by_default	internals			calls Python code with no HTTP request: test helpers
 test_recency_boost.py::TestRecencyScore::test_now_returns_1	internals			calls Python code with no HTTP request: memory_engine.py
 test_recency_boost.py::TestRecencyScore::test_one_half_life_returns_half	internals			calls Python code with no HTTP request: memory_engine.py
 test_recency_boost.py::TestRecencyScore::test_two_half_lives_returns_quarter	internals			calls Python code with no HTTP request: memory_engine.py
@@ -1965,13 +2016,23 @@ test_worktree_project.py::test_worktree_resolves_to_main_repo_name	client			test
 test_worktree_project.py::test_repo_root_resolves_to_own_name	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_repo_subdir_resolves_to_repo_name	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_non_git_dir_resolves_to_basename	client			tests a client with a fake server; parity/clients.py runs the client live
-test_worktree_project.py::test_empty_cwd_resolves_to_unknown	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_empty_cwd_is_unscoped	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_project_declaration_fixtures_are_strict	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_project_declaration_in_worktree_uses_main_repository_boundary	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_project_context_binds_to_the_same_worktree_backend_as_normal_routing	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_project_context_accepts_quoted_and_commented_backend_scalars	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_project_context_requires_managed_principal	client			tests a client with a fake server; parity/clients.py runs the client live
 test_worktree_project.py::test_project_context_rejects_missing_or_invalid_backend_config	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_explicit_env_wins	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_cloud_folder_with_one_repo	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_cloud_folder_with_five_repos_uses_touched_repo	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_cloud_folder_with_five_repos_and_no_hint_is_unscoped	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_cloud_folder_with_five_repos_recalls_all	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_recall_list_is_the_single_project_when_known	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_projects_folder_uses_touched_repo	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_generic_names_are_refused	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_removed_worktree_resolves_to_repo_from_path	client			tests a client with a fake server; parity/clients.py runs the client live
+test_worktree_project.py::test_every_hook_uses_the_resolver	client			tests a client with a fake server; parity/clients.py runs the client live
 test_write_doctrine.py::TestSupersedeArchivesNotDeletes::test_supersede_archives_old_and_links_new	internals			calls Python code with no HTTP request: memory_engine.py, project_memory.py
 test_write_doctrine.py::TestSupersedeArchivesNotDeletes::test_supersede_keeps_original_when_add_fails	internals			calls Python code with no HTTP request: memory_engine.py, project_memory.py
 test_write_doctrine.py::TestAddWithDoctrine::test_correction_supersedes_original	internals			calls Python code with no HTTP request: memory_engine.py, project_memory.py

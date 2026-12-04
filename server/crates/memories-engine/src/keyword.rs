@@ -6,14 +6,22 @@ use std::collections::BTreeMap;
 pub const K1: f64 = 1.5;
 pub const B: f64 = 0.75;
 
-/// Python `text.lower().split()`. Python `str.split()` also splits on the
-/// separators U+001C to U+001F, which Rust does not count as white space.
-pub fn doc_tokens(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-        .filter(|t| !t.is_empty())
-        .map(str::to_owned)
-        .collect()
+pub use crate::rank::scores::doc_tokens;
+
+/// The version of [`doc_tokens`]. Increase it at each change of the tokens:
+/// the next start then writes each keyword vector again (one pass).
+/// 1: the v5.19.0 tokens. 2: the ends of each token lose their punctuation
+/// (finding 15).
+pub const TOKENIZER_VERSION: u32 = 2;
+
+/// The version of the tokens that [`doc_tokens`] gives now: 1 when
+/// `KEYWORD_TRIM_PUNCTUATION` is off.
+pub fn tokenizer_version() -> u32 {
+    if crate::rank::scores::trim_punctuation() {
+        TOKENIZER_VERSION
+    } else {
+        1
+    }
 }
 
 /// FNV-1a 32-bit hash of the UTF-8 bytes.
@@ -105,6 +113,22 @@ mod tests {
         assert_eq!(query_vector("What is the rate limit? rate"), want);
         // Only stopwords: all the words stay.
         assert_eq!(query_vector("what is").len(), 2);
+    }
+
+    /// Finding 15 (2026-11-30): a term that touches punctuation matches.
+    #[test]
+    fn punctuation_at_the_ends_does_not_stop_a_match() {
+        let doc = doc_vector("The relay listens on port 61734.", 6.0);
+        let ids: Vec<u32> = doc.iter().map(|p| p.0).collect();
+        for q in ["61734", "port 61734?", "\"relay\""] {
+            for (id, _) in query_vector(q) {
+                assert!(ids.contains(&id), "{q:?}");
+            }
+        }
+        assert_eq!(
+            doc_tokens("(Port: 61734.) \u{201c}v1.2.3\u{201d}, -> ... node.js"),
+            ["port", "61734", "v1.2.3", "->", "...", "node.js"]
+        );
     }
 
     #[test]

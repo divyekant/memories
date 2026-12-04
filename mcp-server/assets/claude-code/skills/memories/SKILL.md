@@ -275,13 +275,12 @@ These hooks provide seamless memory recall and extraction without manual interve
 | `memory-subagent-recall.sh` | SubagentStart | Injects project-scoped memories into subagents (Plan, Explore, code-reviewer, etc.) at spawn time for memory-aware subagents |
 | `memory-query.sh` | UserPromptSubmit | Searches for memories relevant to the current prompt using transcript context; uses assertive injection framing to ensure recalled memories influence the response |
 | `memory-extract.sh` | Stop | Extracts facts from the last user+assistant pair (context: `stop`, ~4K chars); fires unconditionally with no keyword filter |
-| `memory-tool-observe.sh` | PostToolUse (Write\|Edit\|Bash) | Logs tool observations (files changed, commands run) to a session-scoped JSONL file for richer extraction context |
 | `memory-flush.sh` | PreCompact | Aggressive extraction before context loss (context: `pre_compact`, ~12K chars) |
 | `memory-commit.sh` | SessionEnd | Final extraction pass (context: `session_end`, ~8K chars) |
 | `memory-rehydrate.sh` | PostCompact | Re-injects memories using the compact summary as a targeted search query |
 | `memory-subagent-capture.sh` | SubagentStop | Captures architectural decisions from subagents |
 | `memory-observe.sh` | PostToolUse (`mcp__.*__memory_` — matches any MCP server name, not just the local `memories` server) | Logs when memory MCP tools are called (observability) |
-| `memory-guard.sh` | PreToolUse | Blocks direct writes to MEMORY.md (managed by sync) |
+| `memory-guard.sh` | PreToolUse | Blocks direct writes to the MEMORY.md of the current project (managed by sync). Other MEMORY.md files pass. |
 | `memory-config-guard.sh` | ConfigChange | Warns if memory hooks are removed from settings |
 
 The Stop hook fires unconditionally on every turn — there is no signal keyword filter. This ensures all decisions and context are captured regardless of phrasing.

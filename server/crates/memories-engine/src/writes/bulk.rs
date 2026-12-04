@@ -20,6 +20,7 @@ use crate::policy::{
 use crate::rank::PyDateTime;
 use crate::rank::scores::py_round;
 use crate::records::{py_str, truthy};
+use crate::scope::source_matches_scope;
 
 /// `VALID_LINK_TYPES`, sorted as Python prints it.
 const LINK_TYPES: [&str; 5] = [
@@ -217,16 +218,30 @@ impl Writer {
         .await
     }
 
-    /// `delete_by_prefix`: each record whose source starts with `prefix` (a
-    /// plain prefix, with no "/" boundary).
+    /// `delete_by_prefix`: each record whose source is `prefix` or is below
+    /// it at a "/" boundary. v5 used a plain `startswith` (decision
+    /// 2026-11-30-prefix-delete-boundary).
     pub async fn delete_by_prefix(
         &self,
         prefix: &str,
         skip_snapshot: bool,
         dry_run: bool,
     ) -> Result<Value> {
+        self.delete_by_prefix_where(prefix, skip_snapshot, dry_run, |_| true)
+            .await
+    }
+
+    /// `delete_by_prefix` of the records whose source also passes `keep`
+    /// (the write check of a scoped key).
+    pub async fn delete_by_prefix_where(
+        &self,
+        prefix: &str,
+        skip_snapshot: bool,
+        dry_run: bool,
+        keep: impl Fn(&str) -> bool,
+    ) -> Result<Value> {
         self.delete_matching(
-            |s| s.starts_with(prefix),
+            |s| under_prefix(s, prefix) && keep(s),
             skip_snapshot,
             dry_run,
             "pre_delete_prefix",
@@ -257,7 +272,7 @@ impl Writer {
         Ok(json!({"from_id": from_id, "to_id": to_id, "type": link_type, "created_at": created_at}))
     }
 
-    fn linked(&self, from_id: i64, to_id: i64, link_type: &str, source: &str) {
+    pub(super) fn linked(&self, from_id: i64, to_id: i64, link_type: &str, source: &str) {
         self.events.emit(
             "memory.linked",
             json!({"from_id": from_id, "to_id": to_id, "type": link_type, "source": source}),
@@ -367,7 +382,23 @@ impl Writer {
 
     /// `resolve_conflicts` with the `newest_wins` policy. `max` 0 has no limit.
     pub async fn resolve_conflicts(&self, dry_run: bool, max: usize) -> Result<Value> {
+        self.resolve_conflicts_older(dry_run, max, 0).await
+    }
+
+    /// [`Self::resolve_conflicts`] for the conflicts that were flagged
+    /// `min_age_days` days ago or more (by `created_at` of the flagging
+    /// record). A newer conflict, or one with no date, stays in
+    /// `GET /memory/conflicts` for review (finding 21). `waiting_count` is
+    /// the count of conflicts left for this reason.
+    pub async fn resolve_conflicts_older(
+        &self,
+        dry_run: bool,
+        max: usize,
+        min_age_days: i64,
+    ) -> Result<Value> {
         let _g = self.lock.lock().await;
+        let cutoff = PyDateTime::now_utc().utc_us() - min_age_days * 86_400_000_000;
+        let mut waiting = 0;
         let policy = "newest_wins";
         let now_iso = now();
         // The flagging records, in ID order. Python reads all records; only a
@@ -405,6 +436,17 @@ impl Writer {
             let (true, Some(cw)) = (!skip, cw) else {
                 continue;
             };
+            if min_age_days > 0 {
+                let flagged = cache[&mid]
+                    .field("created_at")
+                    .and_then(|v| v.as_str().map(|t| t.replace('Z', "+00:00")))
+                    .and_then(|t| PyDateTime::fromisoformat(&t))
+                    .map(|t| t.or_utc().utc_us());
+                if flagged.is_none_or(|t| t > cutoff) {
+                    waiting += 1;
+                    continue;
+                }
+            }
             if max > 0 && resolved.len() + orphaned.len() >= max {
                 break;
             }
@@ -503,12 +545,17 @@ impl Writer {
             resolved.push(json!({"kept": winner_id, "archived": loser_id, "flagger": mid}));
         }
         self.store_all(&cache, &dirty).await?;
-        Ok(json!({
+        let mut out = json!({
             "dry_run": dry_run, "policy": policy,
             "resolved": resolved, "needs_review": review, "orphaned": orphaned,
             "resolved_count": resolved.len(), "needs_review_count": review.len(),
             "orphaned_count": orphaned.len(),
-        }))
+        });
+        // The route reply stays the v5 reply (no age limit).
+        if min_age_days > 0 {
+            out["waiting_count"] = json!(waiting);
+        }
+        Ok(out)
     }
 
     /// Writes the changed records of `resolve_conflicts`.
@@ -525,8 +572,14 @@ impl Writer {
 
     /// `find_duplicates` from the stored dense vectors.
     pub(super) async fn find_duplicates(&self, threshold: f64) -> Result<Vec<Value>> {
+        Ok(self.scan_duplicates(threshold, false).await?.0)
+    }
+
+    /// The pairs of `find_duplicates`, and the text and `updated_at` of each
+    /// scanned record. `active` leaves out the archived records.
+    async fn scan_duplicates(&self, threshold: f64, active: bool) -> Result<(Vec<Value>, Scanned)> {
         if self.e().count() < 2 {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         let mut records = Vec::new();
         let mut offset = None;
@@ -538,6 +591,10 @@ impl Writer {
                 None => break,
             }
         }
+        if active {
+            records.retain(|r| !Entry::of(r).archived);
+        }
+        let scanned: Scanned = records.iter().map(|r| (r.id, version(r))).collect();
         let ids: Vec<u64> = records.iter().map(|r| r.id).collect();
         let mut dense = HashMap::with_capacity(ids.len());
         for page in ids.chunks(PAGE) {
@@ -570,12 +627,14 @@ impl Writer {
             .collect();
         // Python sorts the rounded values, high first, with a stable sort.
         out.sort_by(|a, b| b.0.total_cmp(&a.0));
-        Ok(out.into_iter().map(|(_, v)| v).collect())
+        Ok((out.into_iter().map(|(_, v)| v).collect(), scanned))
     }
 
     /// `deduplicate`: remove the later record of each same-source pair.
+    /// Archived records are not in the scan (finding 16): the old record of a
+    /// supersede must not remove its active replacement.
     pub async fn deduplicate(&self, threshold: f64, dry_run: bool) -> Result<Value> {
-        let pairs = self.find_duplicates(threshold).await?;
+        let (pairs, scanned) = self.scan_duplicates(threshold, true).await?;
         if pairs.is_empty() {
             return Ok(json!({"duplicate_pairs": 0, "removed": 0, "dry_run": dry_run}));
         }
@@ -600,18 +659,32 @@ impl Writer {
             );
         }
         let _g = self.lock.lock().await;
-        // The scan ran with no lock: check the pairs again.
-        let pairs: Vec<(i64, i64)> = {
-            let c = self.e().catalog();
-            pairs
-                .iter()
-                .map(pair_ids)
-                .filter(|&(a, b)| match (c.get(a), c.get(b)) {
-                    (Some(x), Some(y)) => x.source == y.source,
-                    _ => false,
-                })
-                .collect()
+        // The scan ran with no lock: check each pair again against the store.
+        // A record that changed or was archived after the scan stays.
+        let ids: BTreeSet<u64> = pairs
+            .iter()
+            .map(pair_ids)
+            .flat_map(|(a, b)| [a as u64, b as u64])
+            .collect();
+        let ids: Vec<u64> = ids.into_iter().collect();
+        let now: HashMap<u64, Record> = self
+            .records(&ids)
+            .await?
+            .into_iter()
+            .map(|r| (r.id, r))
+            .collect();
+        let same = |id: i64| {
+            now.get(&(id as u64))
+                .filter(|r| !Entry::of(r).archived && scanned.get(&r.id) == Some(&version(r)))
         };
+        let pairs: Vec<(i64, i64)> = pairs
+            .iter()
+            .map(pair_ids)
+            .filter(|&(a, b)| match (same(a), same(b)) {
+                (Some(x), Some(y)) => source_of(x) == source_of(y),
+                _ => false,
+            })
+            .collect();
         let remove: BTreeSet<u64> = pairs.iter().map(|&(a, b)| a.max(b) as u64).collect();
         if remove.is_empty() {
             return Ok(json!({"duplicate_pairs": 0, "removed": 0,
@@ -625,6 +698,18 @@ impl Writer {
         Ok(json!({"duplicate_pairs": pairs.len(), "removed": ids.len(),
                   "remaining": self.e().count(), "dry_run": false}))
     }
+}
+
+/// The text and `updated_at` of each record of a duplicate scan.
+type Scanned = HashMap<u64, (Option<String>, Option<String>)>;
+
+fn version(r: &Record) -> (Option<String>, Option<String>) {
+    (text_of(r), r.updated_at.clone())
+}
+
+/// A trailing "/" of `prefix` does not change the match.
+fn under_prefix(source: &str, prefix: &str) -> bool {
+    source_matches_scope(source, prefix.trim_end_matches('/'), true)
 }
 
 #[cfg(test)]
@@ -659,6 +744,16 @@ mod tests {
             near.iter().map(|p| (p.0, p.1)).collect::<Vec<_>>(),
             vec![(0, 1), (1, 4)]
         );
+    }
+
+    #[test]
+    fn prefix_delete_stops_at_a_slash() {
+        for p in ["team/alpha", "team/alpha/"] {
+            assert!(under_prefix("team/alpha", p), "{p}");
+            assert!(under_prefix("team/alpha/sub", p), "{p}");
+            assert!(!under_prefix("team/alphabet", p), "{p}");
+            assert!(!under_prefix("x/team/alpha", p), "{p}");
+        }
     }
 
     #[test]

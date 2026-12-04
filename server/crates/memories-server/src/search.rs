@@ -20,7 +20,7 @@ use memories_engine::{
     evidence::build_evidence_packet,
     rank::{PyDateTime, intent::classify_query, scores::relative_scores},
     records::py_str,
-    scope::{Scope, source_matches_prefixes},
+    scope::Scope,
     search::SearchArgs,
 };
 use serde_json::{Map, Value, json};
@@ -213,7 +213,10 @@ impl SearchBody {
         Ok(())
     }
 
-    fn args(&self, feedback: Option<Vec<(i64, f64)>>) -> SearchArgs {
+    /// The engine arguments. A scoped key with no `source_prefixes` limits
+    /// the engine scope to its own prefixes, so the top-k cut sees only the
+    /// records that the key can read. Python filtered after the cut.
+    fn args(&self, feedback: Option<Vec<(i64, f64)>>, auth: &AuthContext) -> SearchArgs {
         SearchArgs {
             feedback,
             query: self.query.clone(),
@@ -231,7 +234,10 @@ impl SearchBody {
                 source_prefix: self.source_prefix.clone(),
                 source_exact: None,
                 source_boundary: self.source_boundary,
-                allowed_prefixes: self.source_prefixes.clone(),
+                allowed_prefixes: self
+                    .source_prefixes
+                    .clone()
+                    .or_else(|| auth.read_prefixes()),
                 exclude_reserved: false,
                 include_archived: self.include_archived,
             },
@@ -321,21 +327,16 @@ async fn feedback_scores(
     }
 }
 
-/// `auth.filter_results`, then `annotate_relative_scores`.
+/// `auth.filter_results`, then `annotate_relative_scores`. Python checked
+/// the prefixes only, so a managed admin key (no prefixes) got no result.
 fn filter_and_annotate(auth: &AuthContext, results: Vec<Value>) -> Vec<Value> {
-    let mut kept: Vec<Value> = match &auth.prefixes {
-        None => results,
-        Some(p) => results
-            .into_iter()
-            .filter(|r| {
-                let source = match r.get("source") {
-                    None => String::new(),
-                    Some(v) => py_str(v),
-                };
-                source_matches_prefixes(&source, Some(p))
-            })
-            .collect(),
-    };
+    let mut kept: Vec<Value> = results
+        .into_iter()
+        .filter(|r| {
+            let source = r.get("source").map(py_str).unwrap_or_default();
+            auth.can_read(&source)
+        })
+        .collect();
     let raw: Vec<f64> = kept
         .iter()
         .map(|r| memories_engine::evidence::score(r.as_object().unwrap_or(&Map::new())))
@@ -348,6 +349,7 @@ fn filter_and_annotate(auth: &AuthContext, results: Vec<Value>) -> Vec<Value> {
 
 async fn run_search(
     state: &Arc<AppState>,
+    auth: &AuthContext,
     engine: &Engine,
     body: &SearchBody,
     what: &str,
@@ -357,7 +359,7 @@ async fn run_search(
     } else {
         None
     };
-    let args = body.args(feedback);
+    let args = body.args(feedback, auth);
     let found = if body.hybrid {
         engine.hybrid_search(&args).await
     } else {
@@ -386,7 +388,7 @@ async fn search_body(
     body: &SearchBody,
 ) -> Result<Value, Response> {
     let engine = engine(state)?;
-    let results = filter_and_annotate(auth, run_search(state, engine, body, "search").await?);
+    let results = filter_and_annotate(auth, run_search(state, auth, engine, body, "search").await?);
     log_search(state, caller, body, &results);
     Ok(json!({"query": body.query, "count": results.len(), "results": results}))
 }
@@ -462,7 +464,7 @@ pub async fn search_explain(
     let engine = engine(&state)?;
     let feedback = feedback_scores(&state, engine, body.feedback_weight).await;
     let mut out = engine
-        .hybrid_search_explain(&body.args(feedback))
+        .hybrid_search_explain(&body.args(feedback, &auth))
         .await
         .map_err(|e| failed("search explain", e))?;
     let raw = match out["results"].take() {
@@ -489,7 +491,7 @@ pub async fn search_evidence(
     let engine = engine(&state)?;
     let results = filter_and_annotate(
         &auth,
-        run_search(&state, engine, &body, "search evidence").await?,
+        run_search(&state, &auth, engine, &body, "search evidence").await?,
     );
     let packet = build_evidence_packet(&body.query, &results);
     log(
@@ -620,18 +622,18 @@ pub fn parse_is_novel(map: &Map<String, Value>) -> Result<(String, f64), ApiErro
     }
 }
 
-/// `POST /memory/is-novel`. As in Python, the check reads all sources: the
-/// route does not apply the prefix scope of the key.
+/// `POST /memory/is-novel`. The check reads only the sources of the key.
+/// Python read all sources, so a scoped key saw the text of other sources.
 pub async fn is_novel(
     State(state): State<Arc<AppState>>,
-    Extension(_auth): Extension<AuthContext>,
+    Extension(auth): Extension<AuthContext>,
     headers: HeaderMap,
     JsonBody(map): JsonBody,
 ) -> Result<Json<Value>, Response> {
     let (text, threshold) = parse_is_novel(&map).map_err(IntoResponse::into_response)?;
     let engine = engine(&state)?;
     let (novel, similar) = engine
-        .is_novel(&text, threshold)
+        .is_novel(&text, threshold, auth.read_prefixes())
         .await
         .map_err(|e| failed("is-novel check", e))?;
     log(&state, Caller::of(&headers).row("is_novel", "", 1));

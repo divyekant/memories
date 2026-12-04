@@ -64,7 +64,13 @@ impl Engine {
             graph,
             dim,
         };
-        engine.load_catalog().await?;
+        let records = engine.load_catalog().await?;
+        check_store_not_lost(
+            engine.store.collection(),
+            &data_dir.join("state.db"),
+            records,
+            engine.state.doc_lengths()?.1,
+        )?;
         Ok(engine)
     }
 
@@ -109,6 +115,24 @@ impl Engine {
     pub async fn flush_reinforcements(&self) -> Result<usize, EngineError> {
         Ok(self.reinforce.flush(&self.store).await?)
     }
+}
+
+/// Refuses a store with no records when `state.db` counts records: the
+/// Qdrant data is new or lost, and the server must not serve 0 memories.
+/// A fresh install counts 0, so it opens.
+fn check_store_not_lost(
+    collection: &str,
+    state_db: &Path,
+    records: usize,
+    counted: u64,
+) -> Result<(), EngineError> {
+    if records > 0 || counted == 0 {
+        return Ok(());
+    }
+    Err(EngineError::Config(format!(
+        "the collection {collection} has no records, but {db} counts {counted}. The Qdrant data is new or lost: check QDRANT_URL, QDRANT_COLLECTION and the Qdrant volume, then restore the Qdrant data. The server does not start, so that it does not serve an empty store. If the store must be empty, run: sqlite3 {db} \"DELETE FROM meta WHERE name = 'doc_count'\"",
+        db = state_db.display()
+    )))
 }
 
 /// The graph settings from `SEARCH_PPR_ALPHA`, `SEARCH_PPR_MAX_ITERS`,
@@ -178,5 +202,19 @@ mod tests {
         .unwrap();
         assert_eq!(p.reserved_slots, 1);
         assert!(graph_params(env(&[("SEARCH_PPR_MAX_ITERS", "3.5")])).is_err());
+    }
+
+    #[test]
+    fn an_empty_store_with_counted_records_does_not_open() {
+        let db = Path::new("/data/state.db");
+        // A fresh install, an install with records, a store that a user emptied.
+        assert!(check_store_not_lost("m_v2", db, 0, 0).is_ok());
+        assert!(check_store_not_lost("m_v2", db, 5, 5).is_ok());
+        assert!(check_store_not_lost("m_v2", db, 3, 5).is_ok());
+        let msg = check_store_not_lost("m_v2", db, 0, 96_000)
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("m_v2") && msg.contains("96000"), "{msg}");
+        assert!(msg.contains("/data/state.db"), "{msg}");
     }
 }

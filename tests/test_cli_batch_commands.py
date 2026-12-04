@@ -37,7 +37,7 @@ class TestBatchAdd:
 
         def handler(request: httpx.Request):
             captured["body"] = json.loads(request.content)
-            return httpx.Response(200, json={"added": 2})
+            return httpx.Response(200, json={"success": True, "count": 2, "ids": [1, 2]})
 
         jsonl_input = (
             '{"text": "fact one", "source": "test/"}\n'
@@ -47,7 +47,7 @@ class TestBatchAdd:
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["ok"] is True
-        assert data["data"]["added"] == 2
+        assert data["data"]["count"] == 2
         assert len(captured["body"]["memories"]) == 2
 
     def test_batch_add_json_array(self):
@@ -55,7 +55,7 @@ class TestBatchAdd:
 
         def handler(request: httpx.Request):
             captured["body"] = json.loads(request.content)
-            return httpx.Response(200, json={"added": 3})
+            return httpx.Response(200, json={"success": True, "count": 3, "ids": [1, 2, 3]})
 
         json_input = json.dumps([
             {"text": "a", "source": "s/"},
@@ -103,13 +103,15 @@ class TestBatchDelete:
 
         def handler(request: httpx.Request):
             captured["body"] = json.loads(request.content)
-            return httpx.Response(200, json={"deleted": 2})
+            return httpx.Response(200, json={
+                "success": True, "deleted_count": 2, "deleted_ids": [5, 10], "missing_ids": [],
+            })
 
         result = _invoke(["batch", "delete", "5", "10"], handler)
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["ok"] is True
-        assert data["data"]["deleted"] == 2
+        assert data["data"]["deleted_count"] == 2
         assert captured["body"]["ids"] == ["5", "10"]
 
 
@@ -152,7 +154,9 @@ class TestBatchUpsert:
 
         def handler(request: httpx.Request):
             captured["body"] = json.loads(request.content)
-            return httpx.Response(200, json={"count": 2})
+            return httpx.Response(200, json={
+                "success": True, "created": 2, "updated": 0, "errors": 0, "results": [],
+            })
 
         jsonl_input = (
             '{"text": "fact one", "source": "test/", "key": "k1"}\n'
@@ -162,5 +166,5 @@ class TestBatchUpsert:
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["ok"] is True
-        assert data["data"]["count"] == 2
+        assert data["data"]["created"] == 2
         assert len(captured["body"]["memories"]) == 2

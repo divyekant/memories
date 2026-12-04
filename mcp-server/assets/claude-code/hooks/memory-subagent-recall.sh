@@ -59,7 +59,8 @@ if [ -z "$CWD" ]; then
   exit 0
 fi
 
-PROJECT=$(_memories_resolve_project "$CWD" 2>/dev/null || basename "$CWD")
+PROJECT=$(_memories_resolve_project "$CWD" "$(printf '%s' "${INPUT:-}" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)" 2>/dev/null || true)
+[ "$PROJECT" = "_unscoped" ] && MEMORIES_SOURCE_PREFIXES=$(_memories_expand_prefixes "$MEMORIES_SOURCE_PREFIXES" "$(_memories_resolve_projects "${CWD:-}")") || true
 if [ -z "$PROJECT" ] || [ "$PROJECT" = "/" ] || [ "$PROJECT" = "." ]; then
   exit 0
 fi
@@ -133,7 +134,7 @@ for raw_prefix in "${prefix_templates[@]}"; do
     break
   fi
 
-  prefix=$(printf '%s' "$raw_prefix" | sed "s/{project}/$PROJECT/g")
+  prefix="${raw_prefix//\{project\}/$PROJECT}"
   query=$(query_for_agent_type "$AGENT_TYPE")
   limit=3
   case "$prefix" in
@@ -163,7 +164,10 @@ if [ "$PROJECT_CONTEXT_ACTIVE" = "true" ]; then
 fi
 
 # Fallback to unscoped search if nothing found
-if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$RESULTS_JSON" = "[]" ]; then
+# Finding 17: no search of all projects for a named project, unless MEMORIES_RECALL_ALL_PROJECTS is on.
+SEARCH_ALL_PROJECTS=false
+declare -F _memories_search_all_projects >/dev/null && _memories_search_all_projects && SEARCH_ALL_PROJECTS=true
+if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$SEARCH_ALL_PROJECTS" = "true" ] && [ "$RESULTS_JSON" = "[]" ]; then
   if [ "$(_hook_deadline_exhausted)" = "true" ]; then
     _log_warn "Hook budget exhausted — skipping the unscoped fallback search"
   else

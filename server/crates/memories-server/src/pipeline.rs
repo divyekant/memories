@@ -5,6 +5,7 @@
 //! Not ported: project promotion (off in production; task P5-6), shadow
 //! providers and `EXTRACT_TRAINING_DATA_DIR`.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use memories_engine::Engine;
@@ -14,7 +15,7 @@ use memories_engine::policy::{
 use memories_engine::rank::scores::py_round;
 use memories_engine::scope::{Scope, source_matches_prefixes};
 use memories_engine::search::SearchArgs;
-use memories_engine::writes::{NewMemory, Patch, WriteError, Writer, source_of};
+use memories_engine::writes::{NewMemory, Patch, WriteError, Writer, same_text, source_of};
 use memories_extract::provider::Provider;
 use memories_extract::text::{
     self, AUDN_SYSTEM, Fact, FallbackConfig, clean_transcript, py_str, py_type, truthy,
@@ -43,6 +44,15 @@ pub struct PipelineConfig {
     /// CONFLICT whose target has another source adds the fact as new. Python
     /// gives an error action, and the fact is lost.
     pub foreign_add: bool,
+    /// `EXTRACT_REFUSED_TARGET_ADD` (Rust only, default on): an UPDATE whose
+    /// target is pinned, archived, missing or not a number adds the fact as
+    /// new. Python skips it or gives an error action (finding 13).
+    pub refused_add: bool,
+    /// `EXTRACT_TARGET_GUARD` (Rust only, default on): in a job, a DELETE,
+    /// UPDATE or CONFLICT target must be a record that the AUDN prompt
+    /// showed, and a DELETE archives (finding 2). `false` gives the v5.19.0
+    /// rule, for the parity runs.
+    pub target_guard: bool,
 }
 
 impl Default for PipelineConfig {
@@ -94,6 +104,8 @@ impl PipelineConfig {
                 .is_none_or(|v| !matches!(v.trim().to_lowercase().as_str(), "0" | "false" | "no")),
             fallback: fallback_config(&var),
             foreign_add: config::parse_bool(var("EXTRACT_FOREIGN_TARGET_ADD").as_deref(), true),
+            refused_add: config::parse_bool(var("EXTRACT_REFUSED_TARGET_ADD").as_deref(), true),
+            target_guard: config::parse_bool(var("EXTRACT_TARGET_GUARD").as_deref(), true),
         }
     }
 }
@@ -121,6 +133,8 @@ pub enum ExecError {
     Policy(String),
     /// Another exception outside the per-action `try` (Python: HTTP 500).
     Internal(String),
+    /// In a job: a store error on each action. Another try can work.
+    Retry(String),
 }
 
 impl From<ExecError> for PipelineError {
@@ -134,6 +148,7 @@ impl From<ExecError> for PipelineError {
                 error: m,
                 result: None,
             },
+            ExecError::Retry(m) => PipelineError::Retry(m),
         }
     }
 }
@@ -253,7 +268,7 @@ async fn novel(
     source: &str,
     allowed: Option<&[String]>,
 ) -> Result<(bool, Option<Value>), WriteError> {
-    if is_reserved_namespace_source(source) {
+    if is_reserved_namespace_source(source) || w.same_source {
         w.is_novel(text, threshold, Some(source)).await
     } else {
         policy_novel(&w.engine, text, threshold, allowed).await
@@ -275,6 +290,8 @@ pub struct Exec<'a> {
     pub threshold: f64,
     /// [`PipelineConfig::foreign_add`].
     pub foreign_add: bool,
+    /// [`PipelineConfig::refused_add`].
+    pub refused_add: bool,
 }
 
 impl Exec<'_> {
@@ -384,19 +401,46 @@ impl Exec<'_> {
         Ok(Some(src))
     }
 
-    /// With [`Self::foreign_add`]: an UPDATE or CONFLICT whose `old_id` has
-    /// another source, which [`Self::existing`] refuses.
-    async fn foreign(&self, act: &str, old_id: &Value) -> bool {
-        if !self.foreign_add || !matches!(act, "UPDATE" | "CONFLICT") {
-            return false;
+    /// The target of an UPDATE or CONFLICT. [`Target::Foreign`] needs
+    /// [`Self::foreign_add`]; [`Target::Refused`] needs [`Self::refused_add`]
+    /// and is an UPDATE target that the update cannot change (finding 13).
+    async fn target(&self, act: &str, old_id: &Value, shown: Option<&HashSet<i64>>) -> Target {
+        if let Some(shown) = shown
+            && matches!(act, "DELETE" | "UPDATE" | "CONFLICT")
+            && !old_id.is_null()
+            && !record_id(old_id).is_some_and(|id| shown.contains(&id))
+        {
+            return if act != "DELETE" && self.refused_add {
+                Target::Refused
+            } else {
+                Target::NotShown
+            };
         }
+        if !matches!(act, "UPDATE" | "CONFLICT") || old_id.is_null() {
+            return Target::Own;
+        }
+        let update = act == "UPDATE" && self.refused_add;
         let Some(id) = record_id(old_id) else {
-            return false;
+            return if update { Target::Refused } else { Target::Own };
         };
-        self.writer
-            .get(id)
-            .await
-            .is_ok_and(|rec| source_of(&rec) != self.source)
+        match self.writer.get(id).await {
+            Ok(rec) if source_of(&rec) != self.source => {
+                if self.foreign_add {
+                    Target::Foreign
+                } else {
+                    Target::Own
+                }
+            }
+            Ok(rec)
+                if update
+                    && (rec.field("pinned") == Some(json!(true))
+                        || rec.field("archived") == Some(json!(true))) =>
+            {
+                Target::Refused
+            }
+            Err(WriteError::NotFound(_)) if update => Target::Refused,
+            _ => Target::Own,
+        }
     }
 
     fn source_denied(&self, what: &str) -> Option<WriteError> {
@@ -413,30 +457,53 @@ impl Exec<'_> {
         fact: &Value,
         fact_text: &str,
         out: &mut Counts,
+        shown: Option<&HashSet<i64>>,
     ) -> Result<(), WriteError> {
-        let old_id = get(action, "old_id");
+        let mut old_id = get(action, "old_id");
         // Keep the fact text: `new_text` can hold the words of the other source.
-        let foreign = self.foreign(act, old_id).await;
-        let act = if foreign { "FALLBACK_ADD" } else { act };
+        let target = self.target(act, old_id, shown).await;
+        let mut act = match target {
+            Target::Own => act,
+            Target::NotShown => {
+                out.actions
+                    .push(json!({"action": "skipped", "reason": "not_shown", "old_id": old_id}));
+                return Ok(());
+            }
+            Target::Foreign | Target::Refused => "FALLBACK_ADD",
+        };
+        let near;
+        let mut gate_similarity = None;
+        if self.gate && matches!(act, "ADD" | "FALLBACK_ADD") {
+            if let Some(e) = self.source_denied("add") {
+                return Err(e);
+            }
+            let (gated, similar) = self.gate_check(fact_text).await;
+            if gated {
+                let s = similar.unwrap_or_else(|| json!({}));
+                let same = same_text(s["text"].as_str().unwrap_or(""), fact_text);
+                if same || !self.writer.same_source {
+                    out.actions.push(json!({
+                        "action": "noop",
+                        "text": fact_text,
+                        "reason": "novelty_gate",
+                        "existing_id": s.get("id").cloned().unwrap_or(Value::Null),
+                        "similarity": s.get("similarity").cloned().unwrap_or(Value::Null),
+                    }));
+                    out.gated += 1;
+                    return Ok(());
+                }
+                // Similar is not same: a changed value scores up to 0.99, so
+                // the fact supersedes the near record of the job source.
+                near = s["id"].clone();
+                old_id = &near;
+                act = "UPDATE";
+                gate_similarity = Some(s["similarity"].clone());
+            }
+        }
         match act {
             "ADD" | "FALLBACK_ADD" => {
                 if let Some(e) = self.source_denied("add") {
                     return Err(e);
-                }
-                if self.gate {
-                    let (gated, similar) = self.gate_check(fact_text).await;
-                    if gated {
-                        let s = similar.unwrap_or_else(|| json!({}));
-                        out.actions.push(json!({
-                            "action": "noop",
-                            "text": fact_text,
-                            "reason": "novelty_gate",
-                            "existing_id": s.get("id").cloned().unwrap_or(Value::Null),
-                            "similarity": s.get("similarity").cloned().unwrap_or(Value::Null),
-                        }));
-                        out.gated += 1;
-                        return Ok(());
-                    }
                 }
                 let id = self.add(fact_text, self.meta(fact), true).await?;
                 let name = if act == "FALLBACK_ADD" {
@@ -445,13 +512,15 @@ impl Exec<'_> {
                     "add"
                 };
                 let mut a = json!({"action": name, "text": fact_text, "id": id});
-                if foreign {
-                    a["foreign_old_id"] = old_id.clone();
+                match target {
+                    Target::Foreign => a["foreign_old_id"] = old_id.clone(),
+                    Target::Refused => a["refused_old_id"] = old_id.clone(),
+                    Target::Own | Target::NotShown => {}
                 }
                 out.actions.push(a);
                 out.stored += 1;
                 // `fallback_count` stays the count of AUDN failures.
-                if act == "FALLBACK_ADD" && !foreign {
+                if act == "FALLBACK_ADD" && target == Target::Own {
                     out.fallback += 1;
                 }
             }
@@ -462,37 +531,51 @@ impl Exec<'_> {
                     );
                     return Ok(());
                 }
-                let new_text = action
-                    .get("new_text")
-                    .map_or_else(|| fact_text.to_owned(), as_text);
+                let new_text = if gate_similarity.is_none() {
+                    update_text(action, fact_text)
+                } else {
+                    fact_text.to_owned()
+                };
                 if let Some(e) = self.source_denied("update") {
                     return Err(e);
                 }
-                if let Some(id) = record_id(old_id) {
-                    validate_project_write(&new_text, self.source, self.trusted)?;
-                    let mut patch = Map::new();
-                    patch.insert("is_latest".into(), json!(false));
-                    let archive = Patch {
-                        archived: Some(true),
-                        metadata_patch: Some(patch),
-                        ..Patch::default()
-                    };
-                    self.writer
-                        .update_memory(id, archive, self.trusted, false)
-                        .await?;
-                }
                 let mut meta = self.meta(fact);
-                meta.insert("supersedes".into(), old_id.clone());
                 meta.insert("is_latest".into(), json!(true));
-                let new_id = self.add(&new_text, meta, false).await?;
-                if let (Some(n), Some(o)) = (new_id.filter(|n| *n != 0), record_id(old_id))
-                    && let Err(e) = self.writer.add_link(n as i64, o, "supersedes").await
-                {
-                    tracing::debug!("supersedes link {n} -> {o} skipped: {e}");
-                }
-                out.actions.push(json!({
+                let new_id = match record_id(old_id) {
+                    // Add first, then archive, with a journal entry (finding 13).
+                    Some(id) => {
+                        let r = self
+                            .writer
+                            .supersede(id, new_text.clone(), self.source, Some(meta), self.trusted)
+                            .await?;
+                        let mut patch = Map::new();
+                        patch.insert("is_latest".into(), json!(false));
+                        let old = Patch {
+                            metadata_patch: Some(patch),
+                            ..Patch::default()
+                        };
+                        if let Err(e) = self
+                            .writer
+                            .update_memory(id, old, self.trusted, false)
+                            .await
+                        {
+                            tracing::warn!("is_latest of superseded memory {id} not cleared: {e}");
+                        }
+                        r["new_id"].as_u64()
+                    }
+                    None => {
+                        meta.insert("supersedes".into(), old_id.clone());
+                        self.add(&new_text, meta, false).await?
+                    }
+                };
+                let mut a = json!({
                     "action": "update", "old_id": old_id, "text": new_text, "new_id": new_id,
-                }));
+                });
+                if let Some(sim) = gate_similarity {
+                    a["reason"] = json!("novelty_gate");
+                    a["similarity"] = sim;
+                }
+                out.actions.push(a);
                 out.updated += 1;
             }
             "DELETE" => {
@@ -505,11 +588,32 @@ impl Exec<'_> {
                     );
                     return Ok(());
                 }
+                let mut a = json!({"action": "delete", "old_id": old_id});
                 if let Some(id) = record_id(old_id) {
-                    self.writer.delete_memory(id, false).await?;
+                    match self.job_id.filter(|_| shown.is_some()) {
+                        // A job with the target check archives (finding 2).
+                        // The commit route keeps the delete: the caller
+                        // approved each action.
+                        Some(job) => {
+                            let patch = Patch {
+                                archived: Some(true),
+                                metadata_patch: Some(Map::from_iter([(
+                                    "archived_by_extraction_job".to_owned(),
+                                    json!(job),
+                                )])),
+                                ..Patch::default()
+                            };
+                            self.writer
+                                .update_memory(id, patch, self.trusted, false)
+                                .await?;
+                            a["archived"] = json!(true);
+                        }
+                        None => {
+                            self.writer.delete_memory(id, false).await?;
+                        }
+                    }
                 }
-                out.actions
-                    .push(json!({"action": "delete", "old_id": old_id}));
+                out.actions.push(a);
                 out.deleted += 1;
             }
             "CONFLICT" => {
@@ -546,6 +650,18 @@ impl Exec<'_> {
         actions: &[Map<String, Value>],
         facts: &[Value],
     ) -> Result<Value, ExecError> {
+        self.run_shown(actions, facts, None).await
+    }
+
+    /// [`Self::run`] for a job. `shown`: the IDs of the AUDN prompt. A
+    /// DELETE, UPDATE or CONFLICT target out of `shown` is refused, and never
+    /// makes the job retry (finding 2).
+    pub async fn run_shown(
+        &self,
+        actions: &[Map<String, Value>],
+        facts: &[Value],
+        shown: Option<&HashSet<i64>>,
+    ) -> Result<Value, ExecError> {
         let upper = |a: &Map<String, Value>| match a.get("action") {
             None => Ok(String::new()),
             Some(Value::String(s)) => Ok(s.to_uppercase()),
@@ -565,12 +681,13 @@ impl Exec<'_> {
                 Some(f) => py_str(f),
                 None => String::new(),
             };
-            // A foreign target writes the fact text, never `new_text`.
-            let candidate = match (act.as_str(), action.get("new_text")) {
-                ("UPDATE", Some(t)) if !self.foreign(&act, get(action, "old_id")).await => {
-                    as_text(t)
-                }
-                _ => fact_text,
+            // A foreign or refused target writes the fact text, never `new_text`.
+            let candidate = if act == "UPDATE"
+                && self.target(&act, get(action, "old_id"), shown).await == Target::Own
+            {
+                update_text(action, &fact_text)
+            } else {
+                fact_text
             };
             validate_project_write(&candidate, self.source, self.trusted)
                 .map_err(|p| ExecError::Policy(p.0))?;
@@ -588,12 +705,23 @@ impl Exec<'_> {
                 },
                 f => py_str(f),
             };
-            if let Err(e) = self.one(&act, action, fact, &fact_text, &mut out).await {
+            if let Err(e) = self
+                .one(&act, action, fact, &fact_text, &mut out, shown)
+                .await
+            {
+                if matches!(e, WriteError::Engine(_) | WriteError::Io(_)) {
+                    out.store_errors += 1;
+                }
                 let msg = split(e)?;
                 tracing::error!("Failed to execute {act} for fact: {msg}");
                 out.actions
                     .push(json!({"action": "error", "text": fact_text, "error": msg}));
             }
+        }
+        // A job where each action failed with a store error ends the try, so
+        // the queue retries the job (finding 4). Nothing was written.
+        if self.job_id.is_some() && out.store_errors > 0 && out.store_errors == actions.len() {
+            return Err(ExecError::Retry(as_text(&out.actions[0]["error"])));
         }
         if out.gated > 0 {
             tracing::info!(
@@ -614,6 +742,28 @@ impl Exec<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Own,
+    /// Another source, with `EXTRACT_FOREIGN_TARGET_ADD`.
+    Foreign,
+    /// A pinned, archived or missing record, or an ID that is not a number.
+    /// In a job: also an UPDATE or CONFLICT target that the AUDN prompt did
+    /// not show (finding 2).
+    Refused,
+    /// In a job: a DELETE, UPDATE or CONFLICT target that the AUDN prompt
+    /// did not show, with no fallback add. The action is `skipped`.
+    NotShown,
+}
+
+/// `new_text` when it is a non-blank string, else the fact text (finding 13).
+fn update_text(action: &Map<String, Value>, fact_text: &str) -> String {
+    match action.get("new_text") {
+        Some(Value::String(t)) if !t.trim().is_empty() => t.clone(),
+        _ => fact_text.to_owned(),
+    }
+}
+
 #[derive(Default)]
 struct Counts {
     actions: Vec<Value>,
@@ -623,6 +773,7 @@ struct Counts {
     conflict: u64,
     fallback: u64,
     gated: u64,
+    store_errors: usize,
 }
 
 // ---- Regex fallback (app.py) ---------------------------------------------------
@@ -847,7 +998,38 @@ pub struct ExtractPipeline {
 impl Pipeline for ExtractPipeline {
     fn run(&self, state: Arc<AppState>, request: Value) -> PipelineFuture {
         let (provider, cfg) = (self.provider.clone(), self.cfg.clone());
-        Box::pin(async move { run_job(&state, &provider, &cfg, &request).await })
+        Box::pin(async move {
+            let result = run_job(&state, &provider, &cfg, &request).await;
+            if let Ok(r) = &result {
+                audit_archived(&state, r, request["source"].as_str().unwrap_or("")).await;
+            }
+            result
+        })
+    }
+}
+
+/// One audit row for each record that the job archived: the target of a
+/// DELETE, and the old record of an UPDATE (finding 2).
+async fn audit_archived(state: &Arc<AppState>, result: &Value, source: &str) {
+    let mut rows = Vec::new();
+    for a in result["actions"].as_array().into_iter().flatten() {
+        let archived = match a["action"].as_str() {
+            Some("delete") => a["archived"] == true,
+            Some("update") => !a["new_id"].is_null(),
+            _ => false,
+        };
+        if let (true, Some(id)) = (archived, record_id(&a["old_id"])) {
+            rows.push((id, source.to_owned(), a["action"].clone()));
+        }
+    }
+    for (id, source, action) in rows {
+        let extra = Map::from_iter([
+            ("job_id".to_owned(), result["job_id"].clone()),
+            ("reason".to_owned(), action),
+        ]);
+        state
+            .audit_archived("extraction", &[(id, source)], &extra)
+            .await;
     }
 }
 
@@ -914,6 +1096,11 @@ async fn run_job(
         );
         return Ok(merge_fallback(&result, fb));
     }
+    // A failed provider call ends the try, so the queue retries the job and
+    // then marks it failed (finding 4).
+    if result["error"] == "provider_runtime_failure" {
+        return Err(PipelineError::Retry(as_text(&result["error_message"])));
+    }
     Ok(result)
 }
 
@@ -963,6 +1150,7 @@ impl Job<'_> {
             gate: self.cfg.novelty_gate,
             threshold: self.cfg.novelty_threshold,
             foreign_add: self.cfg.foreign_add,
+            refused_add: self.cfg.refused_add,
         }
     }
 
@@ -1035,7 +1223,7 @@ impl Job<'_> {
         // Stage 2: AUDN.
         let w = self.w()?;
         let similar = self.similar(w, &facts).await;
-        let (decisions, audn_tokens) = self.audn(&facts, &similar, rules).await;
+        let (decisions, audn_tokens) = self.audn(&facts, &similar, rules).await?;
         let fact_values: Vec<Value> = facts.iter().map(Fact::to_json).collect();
 
         if p.get("dry_run").is_some_and(truthy) {
@@ -1058,8 +1246,17 @@ impl Job<'_> {
             }));
         }
 
-        // Stage 3: writes.
-        let mut result = self.exec(w, &job_id).run(&decisions, &fact_values).await?;
+        // Stage 3: writes. A target must be a record that the prompt showed.
+        let shown: HashSet<i64> = similar
+            .iter()
+            .flat_map(|m| m.iter().take(self.cfg.similar_per_fact))
+            .filter_map(|m| record_id(&m["id"]))
+            .collect();
+        let guard = self.cfg.target_guard.then_some(&shown);
+        let mut result = self
+            .exec(w, &job_id)
+            .run_shown(&decisions, &fact_values, guard)
+            .await?;
         result["extracted_count"] = json!(facts.len());
         result["tokens"] = json!({"extract": extract_tokens, "audn": audn_tokens});
         result["job_id"] = json!(job_id);
@@ -1090,7 +1287,7 @@ impl Job<'_> {
         max_facts: usize,
         job_id: &str,
     ) -> Result<Value, PipelineError> {
-        let (system, user) = text::single_call_prompts(messages, rules, max_facts);
+        let (system, user) = text::single_call_prompts(messages, rules);
         let c = self
             .provider
             .complete(&system, &user)
@@ -1105,7 +1302,13 @@ impl Job<'_> {
             .iter()
             .map(|a| json!({"text": get(a, "text"), "category": get(a, "category")}))
             .collect();
-        let mut result = self.exec(self.w()?, job_id).run(&actions, &facts).await?;
+        // The single-call prompt shows no memory.
+        let none = HashSet::new();
+        let guard = self.cfg.target_guard.then_some(&none);
+        let mut result = self
+            .exec(self.w()?, job_id)
+            .run_shown(&actions, &facts, guard)
+            .await?;
         result["tokens"] = json!({"single_call": {
             "input_tokens": c.input_tokens, "output_tokens": c.output_tokens,
         }});
@@ -1151,14 +1354,14 @@ impl Job<'_> {
         out
     }
 
-    /// `run_audn` with an LLM. A failed call or reply gives a fallback add
-    /// for each fact.
+    /// `run_audn` with an LLM. A retryable provider error ends the try.
+    /// Another failed call or reply gives a fallback add for each fact.
     async fn audn(
         &self,
         facts: &[Fact],
         similar: &[Vec<Value>],
         rules: Option<&Value>,
-    ) -> (Vec<Map<String, Value>>, Value) {
+    ) -> Result<(Vec<Map<String, Value>>, Value), PipelineError> {
         let c = &self.cfg;
         let prompt = text::audn_prompt(
             facts,
@@ -1169,12 +1372,13 @@ impl Job<'_> {
             c.similar_per_fact,
         );
         let reply = match self.provider.complete(AUDN_SYSTEM, &prompt).await {
+            Err(e) if e.is_retryable() => return Err(engine_retry(e)),
             Err(e) => Err(e.to_string()),
             Ok(r) => {
                 text::parse_decisions(&r.text).map(|d| (d, tokens(r.input_tokens, r.output_tokens)))
             }
         };
-        match reply {
+        Ok(match reply {
             Ok(r) => r,
             Err(e) => {
                 tracing::error!("AUDN cycle failed: {e}");
@@ -1188,7 +1392,7 @@ impl Job<'_> {
                     .collect();
                 (all, tokens(0, 0))
             }
-        }
+        })
     }
 
     fn debug_trace(
@@ -1290,7 +1494,14 @@ mod tests {
             (500, 280, 5, 3)
         );
         assert_eq!((c.min_link_score, c.novelty_threshold), (0.005, 0.85));
-        assert!(c.novelty_gate && c.redact && !c.fallback.enabled && c.foreign_add);
+        assert!(
+            c.novelty_gate
+                && c.redact
+                && !c.fallback.enabled
+                && c.foreign_add
+                && c.refused_add
+                && c.target_guard
+        );
         let c = PipelineConfig::from_lookup(|n| {
             Some(match n {
                 "EXTRACT_MAX_FACT_CHARS" => "10".into(),
@@ -1302,12 +1513,21 @@ mod tests {
                 "EXTRACT_FALLBACK_ADD" => "on".into(),
                 "EXTRACT_FALLBACK_NOVELTY_THRESHOLD" => "7".into(),
                 "EXTRACT_FOREIGN_TARGET_ADD" => "false".into(),
+                "EXTRACT_REFUSED_TARGET_ADD" => "0".into(),
+                "EXTRACT_TARGET_GUARD" => "no".into(),
                 _ => return None,
             })
         });
         assert_eq!((c.max_fact_chars, c.max_links), (40, 0));
         assert_eq!((c.min_link_score, c.novelty_threshold), (0.005, -2.0));
-        assert!(!c.novelty_gate && !c.redact && c.fallback.enabled && !c.foreign_add);
+        assert!(
+            !c.novelty_gate
+                && !c.redact
+                && c.fallback.enabled
+                && !c.foreign_add
+                && !c.refused_add
+                && !c.target_guard
+        );
         assert_eq!(c.fallback.novelty_threshold, 1.0);
         let c =
             PipelineConfig::from_lookup(|n| (n == "EXTRACT_REDACT_SECRETS").then(|| "off".into()));

@@ -8,7 +8,7 @@ use std::time::Duration;
 use memories_store::KeywordPass;
 
 use super::{Result, Writer, avgdl, text_of};
-use crate::keyword::doc_vector;
+use crate::keyword::{doc_vector, tokenizer_version};
 
 /// When a pass starts, and its batch size.
 #[derive(Clone, Debug)]
@@ -37,9 +37,15 @@ impl Default for RefreshRule {
 impl RefreshRule {
     /// True if a pass must run now. A pass that did not complete always
     /// continues. If the average is more than 2 times or less than half of
-    /// the last value, `min_gap` does not apply.
+    /// the last value, `min_gap` does not apply. A store whose last pass
+    /// used another tokenizer than [`tokenizer_version`] gets one pass, with
+    /// no `min_records` limit.
     pub fn due(&self, count: u64, avg: f64, last: &KeywordPass, now: u64) -> bool {
         if last.cursor.is_some() {
+            return true;
+        }
+        // A pass of the binary before the version wrote the v5 tokens (1).
+        if count > 0 && last.tokenizer.unwrap_or(1) != tokenizer_version() {
             return true;
         }
         if count < self.min_records {
@@ -131,7 +137,7 @@ impl Writer {
                     first_avg = None;
                 }
                 None => {
-                    st.finish_keyword_pass(avg, unix_now())?;
+                    st.finish_keyword_pass(avg, unix_now(), tokenizer_version())?;
                     return Ok(Some(PassReport {
                         records,
                         batches,
@@ -146,9 +152,15 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keyword::TOKENIZER_VERSION;
 
     fn pass(avgdl: Option<f64>, at: Option<u64>, cursor: Option<u64>) -> KeywordPass {
-        KeywordPass { avgdl, at, cursor }
+        KeywordPass {
+            avgdl,
+            at,
+            cursor,
+            tokenizer: Some(TOKENIZER_VERSION),
+        }
     }
 
     #[test]
@@ -175,5 +187,27 @@ mod tests {
         assert!(r.due(5_000, 49.0, &pass(Some(100.0), recent, None), now));
         // A pass that did not complete continues.
         assert!(r.due(10, 100.0, &pass(Some(100.0), recent, Some(7)), now));
+    }
+
+    #[test]
+    fn a_tokenizer_change_starts_one_pass() {
+        let r = RefreshRule::default();
+        let now = 10_000;
+        let done = pass(Some(100.0), Some(now - 60), None);
+        assert!(!r.due(5_000, 100.0, &done, now));
+        // A pass of the binary before the version, or of an older version:
+        // one pass, also on a small store.
+        for tokenizer in [None, Some(TOKENIZER_VERSION - 1)] {
+            let old = KeywordPass { tokenizer, ..done };
+            assert!(r.due(5_000, 100.0, &old, now));
+            assert!(r.due(10, 100.0, &old, now));
+        }
+        // An empty store has no vector to write.
+        assert!(!r.due(0, 1.0, &pass(None, None, None), now));
+        let new = KeywordPass {
+            tokenizer: None,
+            ..pass(None, None, None)
+        };
+        assert!(!r.due(0, 1.0, &new, now));
     }
 }

@@ -63,11 +63,16 @@ RECALL_LIMIT="${MEMORIES_RECALL_LIMIT:-8}"
 
 INPUT=$(cat)
 CWD=$(echo "$INPUT" | jq -r '.cwd // .workspace_roots[0] // empty')
+# After a compaction the earlier injected text is gone: reset the record (finding 17).
+if [ "$(printf '%s' "$INPUT" | jq -r '.source // empty' 2>/dev/null)" = "compact" ] && declare -F _memories_reset_injected >/dev/null; then
+  _memories_reset_injected "$(printf '%s' "$INPUT" | jq -r '.session_id // .sessionId // empty' 2>/dev/null || true)" 2>/dev/null || true
+fi
 if [ -z "$CWD" ]; then
   exit 0
 fi
 
-PROJECT=$(_memories_resolve_project "$CWD" 2>/dev/null || basename "$CWD")
+PROJECT=$(_memories_resolve_project "$CWD" "$(printf '%s' "${INPUT:-}" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)" 2>/dev/null || true)
+[ "$PROJECT" = "_unscoped" ] && MEMORIES_SOURCE_PREFIXES=$(_memories_expand_prefixes "$MEMORIES_SOURCE_PREFIXES" "$(_memories_resolve_projects "${CWD:-}")") || true
 PROJECT_CONTEXT_JSON=$(_memories_project_context "$CWD" 2>/dev/null || printf '{"active":false}')
 PROJECT_CONTEXT_ACTIVE=$(printf '%s' "$PROJECT_CONTEXT_JSON" | jq -r '.active // false' 2>/dev/null || printf 'false')
 if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && declare -F _memories_project_context_declared >/dev/null && _memories_project_context_declared "$PROJECT_CONTEXT_JSON"; then
@@ -124,7 +129,7 @@ if [ -z "$HEALTH_WARNING" ] && [ -f "$EXPECTED_VERSION_FILE" ]; then
 fi
 if [ -n "$VERSION_CHECK_BUDGET" ]; then
   EXPECTED_VERSION=$(cat "$EXPECTED_VERSION_FILE" | tr -d '[:space:]')
-  RUNNING_VERSION=$(curl -sf --max-time "$VERSION_CHECK_BUDGET" "$TARGET_URL/health" 2>/dev/null | jq -r '.version // empty') || RUNNING_VERSION=""
+  RUNNING_VERSION=$(curl -sf --connect-timeout 2 --max-time "$VERSION_CHECK_BUDGET" "$TARGET_URL/health" 2>/dev/null | jq -r '.version // empty') || RUNNING_VERSION=""
   if [ -n "$RUNNING_VERSION" ] && [ -n "$EXPECTED_VERSION" ] && [ "$RUNNING_VERSION" != "$EXPECTED_VERSION" ]; then
     _log_warn "Backend version mismatch: running=$RUNNING_VERSION expected=$EXPECTED_VERSION"
     VERSION_WARNING=$(printf '## Memories Backend Update Available\n\nRunning v%s, latest is v%s. Run `/memories:setup` to update, or: `cd ~/.config/memories && docker compose pull && docker compose up -d`' "$RUNNING_VERSION" "$EXPECTED_VERSION")
@@ -208,7 +213,7 @@ for raw_prefix in "${prefix_templates[@]}"; do
     break
   fi
 
-  prefix=$(printf '%s' "$raw_prefix" | sed "s/{project}/$PROJECT/g")
+  prefix="${raw_prefix//\{project\}/$PROJECT}"
   query=$(query_for_prefix "$prefix")
   limit=3
   case "$prefix" in
@@ -267,7 +272,10 @@ if [ "$PROJECT_CONTEXT_ACTIVE" = "true" ]; then
   RESULTS_JSON=$(printf '%s' "$RESULTS_JSON" | _memories_label_project_results "$PROJECT_CONTEXT_ID" 2>/dev/null) || RESULTS_JSON="[]"
 fi
 
-if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$RESULTS_JSON" = "[]" ]; then
+# Finding 17: no search of all projects for a named project, unless MEMORIES_RECALL_ALL_PROJECTS is on.
+SEARCH_ALL_PROJECTS=false
+declare -F _memories_search_all_projects >/dev/null && _memories_search_all_projects && SEARCH_ALL_PROJECTS=true
+if [ "$PROJECT_CONTEXT_ACTIVE" != "true" ] && [ "$SEARCH_ALL_PROJECTS" = "true" ] && [ "$RESULTS_JSON" = "[]" ]; then
   if [ "$(_hook_deadline_exhausted)" = "true" ]; then
     _log_warn "Hook budget exhausted — skipping the unscoped fallback search"
   else
@@ -347,6 +355,8 @@ Prefer scoped prefixes: $SCOPED_PREFIX_LIST.
 Use exact source prefixes from candidate pointers first. Do not use family-wide
 prefixes like claude-code/, codex/, learning/, wip/, or unscoped search until the
 exact project prefixes have been tried.
+To read the memories of another project, call memory_search with the source
+prefix of that project, for example claude-code/<other-project>.
 When memories show deferred/blocked work, say "not yet" or "deferred" directly.
 Preserve boundary conditions (until/unless/because) verbatim.
 Do not ask the user to reconfirm a remembered decision.
@@ -362,8 +372,7 @@ fi
 # We sync pointers instead of full memory text so models must call memory_search to
 # inspect stored facts, while preserving manually-pinned content above the marker.
 SYNC_MARKER="<!-- SYNCED-FROM-MEMORIES-MCP -->"
-ENCODED_CWD=$(echo "$CWD" | tr '/' '-')
-MEMORY_DIR="$HOME/.claude/projects/${ENCODED_CWD}/memory"
+MEMORY_DIR=$(_memories_auto_memory_dir "$CWD")
 MEMORY_FILE="$MEMORY_DIR/MEMORY.md"
 
 # Create memory dir if it doesn't exist (enables auto-memory for all projects)

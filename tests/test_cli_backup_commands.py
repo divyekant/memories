@@ -31,29 +31,33 @@ class TestBackupCreate:
         captured = {}
 
         def handler(request: httpx.Request):
-            captured["body"] = json.loads(request.content)
+            captured["params"] = dict(request.url.params)
             return httpx.Response(200, json={
-                "path": "/data/backups/manual-2026-03-05.db",
+                "success": True,
+                "backup_path": "/data/backups/manual_20260305_100000",
+                "message": "Backup created successfully",
             })
 
         result = _invoke(["backup", "create"], handler)
         assert result.exit_code == 0
-        assert captured["body"]["prefix"] == "manual"
+        assert captured["params"]["prefix"] == "manual"
         data = json.loads(result.output)
-        assert "manual" in data["data"]["path"]
+        assert "manual" in data["data"]["backup_path"]
 
     def test_create_custom_prefix(self):
         captured = {}
 
         def handler(request: httpx.Request):
-            captured["body"] = json.loads(request.content)
+            captured["params"] = dict(request.url.params)
             return httpx.Response(200, json={
-                "path": "/data/backups/pre-deploy-2026-03-05.db",
+                "success": True,
+                "backup_path": "/data/backups/pre-deploy_20260305_100000",
+                "message": "Backup created successfully",
             })
 
         result = _invoke(["backup", "create", "--prefix", "pre-deploy"], handler)
         assert result.exit_code == 0
-        assert captured["body"]["prefix"] == "pre-deploy"
+        assert captured["params"]["prefix"] == "pre-deploy"
 
 
 class TestBackupList:
@@ -61,9 +65,10 @@ class TestBackupList:
         def handler(request: httpx.Request):
             return httpx.Response(200, json={
                 "backups": [
-                    {"name": "manual-2026-03-01.db", "created_at": "2026-03-01T10:00:00"},
-                    {"name": "manual-2026-03-05.db", "created_at": "2026-03-05T10:00:00"},
+                    {"name": "manual_20260301_100000", "created": 1772359200.0},
+                    {"name": "manual_20260305_100000", "created": 1772704800.0},
                 ],
+                "count": 2,
             })
 
         result = _invoke(["backup", "list"], handler)
@@ -73,7 +78,7 @@ class TestBackupList:
 
     def test_list_empty(self):
         def handler(request: httpx.Request):
-            return httpx.Response(200, json={"backups": []})
+            return httpx.Response(200, json={"backups": [], "count": 0})
 
         result = _invoke(["backup", "list"], handler)
         assert result.exit_code == 0
@@ -86,7 +91,8 @@ class TestBackupRestore:
         def handler(request: httpx.Request):
             body = json.loads(request.content)
             return httpx.Response(200, json={
-                "restored": 50, "backup_name": body["backup_name"],
+                "success": True, "restored_from": body["backup_name"],
+                "total_memories": 50, "message": "Restored successfully",
             })
 
         result = _invoke(
@@ -94,11 +100,11 @@ class TestBackupRestore:
         )
         assert result.exit_code == 0
         data = json.loads(result.output)
-        assert data["data"]["restored"] == 50
+        assert data["data"]["total_memories"] == 50
 
     def test_restore_aborted(self):
         def handler(request: httpx.Request):
-            return httpx.Response(200, json={"restored": 0})
+            return httpx.Response(200, json={"success": True, "total_memories": 0})
 
         # Use --pretty so confirmation prompt appears, then answer 'n'
         original_init = MemoriesClient.__init__

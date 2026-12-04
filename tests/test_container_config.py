@@ -97,3 +97,27 @@ def test_compose_supports_extraction_env_passthrough() -> None:
         assert "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}" in contents
         assert "OPENAI_API_KEY=${OPENAI_API_KEY:-}" in contents
         assert "OLLAMA_URL=${OLLAMA_URL:-}" in contents
+
+
+SERVER_COMPOSE_FILES = (
+    "docker-compose.yml",
+    "docker-compose.snippet.yml",
+    "mcp-server/assets/backend/docker-compose.standalone.yml",
+)
+
+
+def test_compose_gives_the_server_time_to_finish_jobs_at_stop() -> None:
+    # The server waits up to 120 s for jobs. The Docker default is 10 s.
+    for compose_file in SERVER_COMPOSE_FILES:
+        assert "stop_grace_period: 130s" in _read(compose_file), compose_file
+
+
+def test_compose_rotates_container_logs() -> None:
+    for compose_file in SERVER_COMPOSE_FILES:
+        contents = _read(compose_file)
+        assert "driver: json-file" in contents, compose_file
+        assert 'max-size: "10m"' in contents and 'max-file: "3"' in contents, compose_file
+        services = contents.split("\nservices:\n", 1)[1]
+        active = [line for line in services.splitlines() if not line.lstrip().startswith("#")]
+        restarts = sum("restart: unless-stopped" in line for line in active)
+        assert sum("logging: *logging" in line for line in active) == restarts, compose_file

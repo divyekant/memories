@@ -45,8 +45,8 @@ test('bootstrapBackend copies compose, writes env, runs docker compose, polls he
   assert.equal(result.ok, true);
   assert.ok(await exists(join(home, '.config/memories/docker-compose.yml')));
   const env = await readFile(join(home, '.config/memories/env'), 'utf8');
-  assert.ok(env.includes('EXTRACT_PROVIDER="anthropic"'));
-  assert.ok(env.includes('ANTHROPIC_API_KEY="sk-test"'));
+  assert.ok(env.includes("EXTRACT_PROVIDER='anthropic'"));
+  assert.ok(env.includes("ANTHROPIC_API_KEY='sk-test'"));
   assert.ok(calls.some((c) => c.join(' ').includes('compose') && c.includes('up')));
   const envPath = join(home, '.config/memories/env');
   assert.ok(calls.some((c) => c.includes('--env-file') && c[c.indexOf('--env-file') + 1] === envPath));
@@ -71,8 +71,8 @@ test('bootstrapBackend writes API_KEY alongside extraction vars when ctx.apiKey 
   };
   await bootstrapBackend(ctx);
   const env = await readFile(join(home, '.config/memories/env'), 'utf8');
-  assert.ok(env.includes('API_KEY="expected-backend-secret"'));
-  assert.ok(env.includes('EXTRACT_PROVIDER="anthropic"'));
+  assert.ok(env.includes("API_KEY='expected-backend-secret'"));
+  assert.ok(env.includes("EXTRACT_PROVIDER='anthropic'"));
 });
 
 test('bootstrapBackend writes no API_KEY line when ctx.apiKey is empty', async () => {
@@ -92,7 +92,7 @@ test('bootstrapBackend writes no API_KEY line when ctx.apiKey is empty', async (
   // Regex, not includes() — "ANTHROPIC_API_KEY=" contains "API_KEY=" as a
   // substring, so a naive includes() check would false-negative here.
   assert.ok(!/(^|\n)API_KEY=/.test(env));
-  assert.ok(env.includes('ANTHROPIC_API_KEY="sk-test"'));
+  assert.ok(env.includes("ANTHROPIC_API_KEY='sk-test'"));
 });
 
 test('bootstrapBackend omits --env-file when no env file was created (no extract)', async () => {

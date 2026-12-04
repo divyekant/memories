@@ -72,7 +72,10 @@ def write_config(config_dir=None, **kwargs) -> Path:
             pass
 
     existing.update(kwargs)
-    with open(config_file, "w") as f:
+    # The file can hold the API key: owner-only, also for a file that exists.
+    fd = os.open(config_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w") as f:
         json.dump(existing, f, indent=2)
 
     return config_file

@@ -42,7 +42,7 @@ MSG_PAIRS="${MEMORIES_COMMIT_MSG_PAIRS:-10}"
 MSG_CAP="${MEMORIES_COMMIT_MSG_CAP:-8000}"
 TRANSCRIPT_PATH=$(printf '%s' "$INPUT" | jq -r '.transcript_path // empty')
 LAST_ASSISTANT_MESSAGE=$(printf '%s' "$INPUT" | jq -r '.last_assistant_message // empty')
-PROJECT=$(_memories_resolve_project "${CWD:-unknown}" 2>/dev/null || basename "${CWD:-unknown}")
+PROJECT=$(_memories_resolve_project "${CWD:-unknown}" "$(printf '%s' "${INPUT:-}" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)" 2>/dev/null || true)
 TRANSCRIPT_PATH="${TRANSCRIPT_PATH/#\~/$HOME}"
 
 _DEFAULT_SRC="$(_default_extract_source)"
@@ -106,9 +106,9 @@ BODY=$(jq -nc \
   --arg d "$(date -u +"%Y-%m-%dT%H:%M:%S+00:00")" \
   '{messages: $m, source: $s, context: "session_end", document_at: $d}')
 
-if ! curl -sf --max-time 2 -X POST "$URL/memory/extract" \
+if ! curl -sf --connect-timeout 2 --max-time 2 -X POST "$URL/memory/extract" \
   -H "Content-Type: application/json" \
-  -H "X-API-Key: $API_KEY" \
+  -H @- <<<"X-API-Key: $API_KEY" \
   -H "X-Memories-Client: codex" \
   -H "X-Memories-Session-Id: $SESSION_ID" \
   -H "X-Memories-Invocation: $MEMORIES_HOOK_NAME" \

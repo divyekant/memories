@@ -88,6 +88,15 @@ def _git(args: list[str], cwd: Path) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def trusted_test_projects(tmp_path: Path) -> None:
+    """Act as a user who trusts the project folders of the fixtures."""
+    config = tmp_path / "home" / ".config" / "memories"
+    config.mkdir(parents=True)
+    repo = tmp_path / "myproj"
+    (config / "trusted-projects").write_text(f"{repo}\n{repo / '.claude' / 'worktrees' / 'whimsical-name-abc123'}\n")
+
+
 @pytest.fixture()
 def repo_with_worktree(tmp_path: Path) -> dict:
     repo = tmp_path / "myproj"
@@ -127,8 +136,8 @@ def test_non_git_dir_resolves_to_basename(lib: Path, repo_with_worktree: dict) -
 
 
 @pytest.mark.parametrize("lib", LIBS, ids=["claude-code-lib", "codex-lib"])
-def test_empty_cwd_resolves_to_unknown(lib: Path) -> None:
-    assert _resolve(lib, "") == "unknown"
+def test_empty_cwd_is_unscoped(lib: Path) -> None:
+    assert _resolve(lib, "") == "_unscoped"
 
 
 @pytest.mark.parametrize("lib", LIBS, ids=["claude-code-lib", "codex-lib"])
@@ -423,3 +432,115 @@ def test_project_context_rejects_missing_or_invalid_backend_config(
     assert context["active"] is False, name
     assert context["reason"] == reason, name
     assert not marker.exists(), name
+
+
+# --- Finding 6: generic folder names and folders that hold repositories ---
+
+
+def _resolve_with(lib: Path, cwd: str, transcript: str = "", fn: str = "_memories_resolve_project", env: dict[str, str] | None = None) -> str:
+    out = subprocess.run(
+        ["bash", "-c", f'source "{lib}" 2>/dev/null; {fn} "$1" "$2"', "_", cwd, transcript],
+        capture_output=True,
+        text=True,
+        env={**{k: v for k, v in os.environ.items() if k != "MEMORIES_PROJECT"}, **(env or {})},
+        timeout=30,
+    )
+    assert out.returncode == 0, out.stderr
+    return out.stdout.strip()
+
+
+def _init_repo(path: Path) -> Path:
+    path.mkdir(parents=True)
+    _git(["init", "-q"], path)
+    return path
+
+
+def _transcript(tmp_path: Path, paths: list[str]) -> str:
+    lines = [json.dumps({"type": "user", "message": {"role": "user", "content": "fix it"}})]
+    for p in paths:
+        lines.append(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "name": "Edit", "input": {"file_path": p}}]}}))
+    t = tmp_path / "t.jsonl"
+    t.write_text("\n".join(lines) + "\n")
+    return str(t)
+
+
+@pytest.fixture()
+def cloud_home(tmp_path: Path) -> Path:
+    home = tmp_path / "user"
+    home.mkdir()
+    for name in ["memories", "projectstarter", "claude-cloud-setup", "memories-site", "dk-marketplace"]:
+        _init_repo(home / name)
+    return home
+
+
+@pytest.mark.parametrize("lib", LIBS, ids=["claude-code-lib", "codex-lib"])
+def test_explicit_env_wins(lib: Path, cloud_home: Path) -> None:
+    assert _resolve_with(lib, str(cloud_home), env={"MEMORIES_PROJECT": "chosen"}) == "chosen"
+
+
+@pytest.mark.parametrize("lib", LIBS, ids=["claude-code-lib", "codex-lib"])
+def test_cloud_folder_with_one_repo(lib: Path, tmp_path: Path) -> None:
+    home = tmp_path / "user"
+    _init_repo(home / "memories")
+    (home / "notes").mkdir()
+    assert _resolve_with(lib, str(home)) == "memories"
+
+
+@pytest.mark.parametrize("lib", LIBS, ids=["claude-code-lib", "codex-lib"])
+def test_cloud_folder_with_five_repos_uses_touched_repo(lib: Path, tmp_path: Path, cloud_home: Path) -> None:
+    t = _transcript(tmp_path, [f"{cloud_home}/memories-site/src/a.ts", f"{cloud_home}/memories/app.py",
+                               f"{cloud_home}/memories-site/src/b.ts"])
+    assert _resolve_with(lib, str(cloud_home), t) == "memories-site"
+
+
+@pytest.mark.parametrize("lib", LIBS, ids=["claude-code-lib", "codex-lib"])
+def test_cloud_folder_with_five_repos_and_no_hint_is_unscoped(lib: Path, tmp_path: Path, cloud_home: Path) -> None:
+    assert _resolve_with(lib, str(cloud_home)) == "_unscoped"
+    assert _resolve_with(lib, str(cloud_home), _transcript(tmp_path, ["/etc/hosts"])) == "_unscoped"
+
+
+@pytest.mark.parametrize("lib", LIBS, ids=["claude-code-lib", "codex-lib"])
+def test_cloud_folder_with_five_repos_recalls_all(lib: Path, cloud_home: Path) -> None:
+    out = _resolve_with(lib, str(cloud_home), fn="_memories_resolve_projects").split("\n")
+    assert sorted(out) == sorted(["memories", "projectstarter", "claude-cloud-setup", "memories-site", "dk-marketplace"])
+
+
+@pytest.mark.parametrize("lib", LIBS, ids=["claude-code-lib", "codex-lib"])
+def test_recall_list_is_the_single_project_when_known(lib: Path, repo_with_worktree: dict) -> None:
+    assert _resolve_with(lib, str(repo_with_worktree["worktree"]), fn="_memories_resolve_projects") == "myproj"
+
+
+@pytest.mark.parametrize("lib", LIBS, ids=["claude-code-lib", "codex-lib"])
+def test_projects_folder_uses_touched_repo(lib: Path, tmp_path: Path) -> None:
+    projects = tmp_path / "projects"
+    for name in ["fplguru", "memories", "iris"]:
+        _init_repo(projects / name)
+    assert _resolve_with(lib, str(projects)) == "_unscoped"
+    assert _resolve_with(lib, str(projects), _transcript(tmp_path, [f"{projects}/iris/x.py"])) == "iris"
+
+
+@pytest.mark.parametrize("lib", LIBS, ids=["claude-code-lib", "codex-lib"])
+@pytest.mark.parametrize("name", ["user", "projects", "home", "root", "tmp", "src", "LOGIN"])
+def test_generic_names_are_refused(lib: Path, tmp_path: Path, name: str) -> None:
+    if name == "LOGIN":
+        name = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+    d = tmp_path / "g" / name
+    d.mkdir(parents=True)
+    assert _resolve_with(lib, str(d)) == "_unscoped"
+
+
+@pytest.mark.parametrize("lib", LIBS, ids=["claude-code-lib", "codex-lib"])
+def test_removed_worktree_resolves_to_repo_from_path(lib: Path, tmp_path: Path) -> None:
+    gone = tmp_path / "myproj" / ".claude" / "worktrees" / "agitated-greider-f59d06" / "sub"
+    assert _resolve_with(lib, str(gone)) == "myproj"
+
+
+def test_every_hook_uses_the_resolver() -> None:
+    hooks = [p for lib in LIBS for p in lib.parent.glob("memory-*.sh")]
+    for hook in hooks:
+        text = hook.read_text()
+        for line in text.splitlines():
+            if line.startswith("PROJECT="):
+                assert "_memories_resolve_project" in line, f"{hook.name}: {line}"
+                assert "|| basename" not in line, f"{hook.name}: {line}"

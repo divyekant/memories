@@ -362,3 +362,28 @@ async fn a_page_skips_offset_records_in_id_order() {
 
     store.delete_collection().await.unwrap();
 }
+
+/// Finding 27 (2): after a write with an unknown result (a timeout), the
+/// store reads the points back. `holds` tells if the write is in effect.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Qdrant server: set QDRANT_TEST_URL"]
+async fn a_read_back_tells_if_a_write_is_in_effect() {
+    let store = store("readback").await;
+    store.ensure_collection(DIM).await.unwrap();
+    let records: Vec<Record> = fixture("seed_records.json").into_iter().take(3).collect();
+    let ids: Vec<u64> = records.iter().map(|r| r.id).collect();
+    assert!(!store.holds(&ids, &records).await.unwrap(), "no point yet");
+    assert!(store.holds(&ids, &[]).await.unwrap());
+    store
+        .upsert(records.iter().cloned().map(point).collect(), DIM)
+        .await
+        .unwrap();
+    assert!(store.holds(&ids, &records).await.unwrap());
+    let mut changed = records.clone();
+    changed[1].text = Some("another text".into());
+    assert!(!store.holds(&ids, &changed).await.unwrap());
+    store.delete(&ids[..1]).await.unwrap();
+    assert!(store.holds(&ids[..1], &[]).await.unwrap());
+    assert!(!store.holds(&ids, &[]).await.unwrap());
+    store.delete_collection().await.unwrap();
+}
