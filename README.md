@@ -6,7 +6,7 @@ Works with **Claude Code**, **Claude Desktop**, **Claude Chat**, **Codex**, **Op
 
 **v6.0.0 runs a Rust server.** It has the same HTTP API as the Python server v5, with about 3x faster search under load and a quarter of the memory. Clients do not change. See [the 6.0.0 notes](CHANGELOG.md) and [the upgrade and rollback runbook](docs/rust-rewrite/cutover-runbook.md).
 
-**Key capabilities (v6.0.0):**
+**Key capabilities (v7.0.0):**
 - **Hybrid search** — BM25 + vector + recency + feedback + confidence + graph (6-signal RRF fusion with PPR-scored graph expansion)
 - **Write doctrine** — corrections supersede instead of being dropped: a colliding write replaces the similar memory and archives the old version with a supersedes link (`on_duplicate: supersede|skip|add`); agents update facts via `memory_update`
 - **Secret redaction** — credential-shaped content (API keys, JWTs, tokens, URL credentials) is redacted before any extraction LLM call or storage, with a context guard that spares placeholders and localhost DSNs
@@ -1162,8 +1162,8 @@ The Rust server reads the variables of the v5 Python server, with the same names
 | `API_KEY` | (empty) | API key for auth. Empty = no auth. |
 | `QDRANT_URL` | (unset; compose sets `http://qdrant:6333`) | Qdrant server. Without it, the memory routes (search, reads and writes) give 503. |
 | `QDRANT_COLLECTION` | `memories` | Base name. v6 stores records in `<name>_v2`. |
-| `EMBED_PROVIDER` | `onnx` | Only `onnx` on v6. Other values stop the start. |
-| `MODEL_NAME` / `EMBED_MODEL` | `all-MiniLM-L6-v2` / (unset) | ONNX embedding model |
+| `EMBED_PROVIDER` | `onnx` | Only `onnx` on v6: the local embedder. The server does not use ONNX Runtime; the name stays from v5. Other values stop the start. |
+| `MODEL_NAME` / `EMBED_MODEL` | `all-MiniLM-L6-v2` / (unset) | Embedding model. It must be a BERT model with `model.safetensors` on the Hugging Face Hub. |
 | `EMBED_QUERY_PREFIX` / `EMBED_DOC_PREFIX` | (unset) | Asymmetric prefixes for prefix-trained models |
 | `MODEL_CACHE_DIR` | (image sets `/data/model-cache`) | Writable cache for downloaded model files |
 | `MAX_BACKUPS` | `10` | Number of backups to keep |
@@ -1437,7 +1437,7 @@ v6 has one image, `ghcr.io/divyekant/memories:<version>`, for linux/amd64 and li
 docker build --build-context webui=webui -t memories:rust server
 ```
 
-The image downloads the model weights into `MODEL_CACHE_DIR` (`/data/model-cache`) at the first run. Later restarts reuse the volume cache.
+The image downloads the model files (`model.safetensors`, `config.json`, `tokenizer.json`) into `MODEL_CACHE_DIR` (`/data/model-cache`) at the first run. Later restarts reuse the volume cache. The first start after an upgrade from v6.0.0 downloads `model.safetensors` (91 MB) one time.
 
 The root `Dockerfile` still builds the v5 Python server (`--target core` or `--target extract`). It is the rollback reference until the v5 code is removed (task P7-3).
 
@@ -1777,7 +1777,7 @@ Results are saved as JSON in `eval/results/` and printed as a human-readable sum
 | Memory footprint | ~180-260MB baseline; higher during extraction bursts |
 | Index size | ~1.5KB per memory |
 
-Uses **ONNX Runtime** for inference instead of PyTorch — same model (all-MiniLM-L6-v2), same embeddings, 68% smaller image.
+The v6 server runs the embedding model (all-MiniLM-L6-v2) on its own encoder. It does not use ONNX Runtime or PyTorch. The embeddings are the same as in v5 (`docs/decisions/2026-11-24-own-encoder.md`).
 
 Tested on Mac mini M4 Pro, 16GB RAM.
 

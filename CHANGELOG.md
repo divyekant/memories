@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [7.0.0] - 2026-12-04
+
+### Upgrade from 6.0.0
+
+This release has breaking changes. Read these items before the upgrade.
+
+- `EMBED_MODEL` must name a BERT model with `model.safetensors` on the Hugging Face Hub. For another model, the server stops at start. The default model (`all-MiniLM-L6-v2`) is a BERT model.
+- The first start downloads `model.safetensors` (91 MB) and `config.json` into the model cache. A host with no access to the Hub needs these files in the cache first (`docs/rust-rewrite/cutover-runbook.md`, section 5).
+- The scheduled prune and the scheduled consolidation are off by default. To keep them, set `MAINTENANCE_PRUNE=true` or `MAINTENANCE_CONSOLIDATION=true`.
+- The first start runs one background keyword pass. Adds and searches continue during the pass.
+- The first bulk delete, dedupe or reembed deletes the old safety snapshots and keeps the newest 3. Manual snapshots stay.
+- Stored vectors stay valid. No install embeds its records again.
+
 ### Fixed (server, finding 2)
 
 - An extraction job archives the target of a DELETE (`archived_by_extraction_job`) and does not delete it. A DELETE, UPDATE or CONFLICT target that the AUDN prompt did not show is refused: an UPDATE or CONFLICT adds the fact as new (`refused_old_id`), and a DELETE is `skipped` (`not_shown`). A refused target never makes the job retry. `EXTRACT_TARGET_GUARD=false` gives the v5.19.0 rule. `POST /memory/extract/commit` keeps the v5.19.0 rule.
@@ -82,6 +95,15 @@
 
 ### Changed
 
+- The server runs the embedding model on its own encoder (crate `memories-embed`) and no longer uses ONNX Runtime. The image has no ONNX Runtime library, and the `ort` crate is removed. The search results do not change: gate G2 gives a lowest cosine of 0.9999996 against the Python reference. Decision record: `docs/decisions/2026-11-24-own-encoder.md`.
+- On a 4 vCPU machine with AVX-512, one query takes the same time as before (p50 2.3 ms). A list of 1,000 texts takes 6 s (before: 22 s). The embedder memory peak is 130 MB (before: 390 MB).
+- On a copy of the production data (93,017 records), the new server gives the same 10 results in the same order as 6.0.0 for 315 of 315 queries. In the load test of gate G5 with 5 workers and AVX2 kernels, the search p95 is 35 to 39 ms (6.0.0: 54 to 58 ms) and the memory peak of the server is 317 MB (6.0.0: 442 MB). A bulk add of 1,920 production records takes 12.6 s (6.0.0: 27.6 s).
+- A list in which each text is at the 256-token limit is slower than in 6.0.0 on a CPU with AVX-512: 64 texts take 1.6 to 1.9 s (6.0.0: 1.2 to 1.6 s).
+- On an Apple M4 Pro (ARM64, NEON kernels), one query takes 1.7 to 1.9 ms (6.0.0: 1.0 to 1.1 ms). A list of 1,000 texts takes 5.3 to 5.8 s (6.0.0: 6.6 to 6.9 s). These values are from a native macOS build, where ONNX Runtime uses the KleidiAI library. A Linux container on the same Mac does not see the SME unit, and the speed in the ARM64 image is not measured.
+- The encoder selects its kernels at start (AVX-512, AVX2 with FMA, NEON, or plain Rust for each other CPU). The log line `Embedder loaded` names the kernels.
+- The first start after the upgrade from 6.0.0 downloads `model.safetensors` (91 MB) and `config.json` from the Hugging Face Hub into the model cache. A host with no access to the Hub needs these two files in the cache before the upgrade (`docs/rust-rewrite/cutover-runbook.md`, section 5).
+- `EMBED_MODEL` must name a BERT model that has `model.safetensors` on the Hugging Face Hub. The server stops at start with an error for another model type. `EMBED_PROVIDER=onnx` stays the name of the local embedder.
+- The image does not set `ORT_DYLIB_PATH` and `ORT_DISABLE_TELEMETRY`. (6.0.0 plus PR #171 set `ORT_DISABLE_TELEMETRY=1` as a second telemetry guard. That guard has no function now.)
 - Duplicate checks read only the target source (`DUPLICATE_SAME_SOURCE`, default `true`; `false` gives the v5 rules). This covers the novelty gate of extraction, the `deduplicate` flag, the extraction add, and `on_duplicate` of `POST /memory/add`. A memory of another project is never archived or used to drop a fact. Before this change, a changed fact ("retention is 1 day" after "retention is 7 days", similarity 0.959) was dropped. In a local test of 30 changed-value pairs, the 0.85 gate dropped 24. Decision: `docs/decisions/2026-11-30-duplicate-same-source.md`.
 - A novelty gate hit with text that is not equal now supersedes the near record of the job source (action `update`, `reason: novelty_gate`). Only equal text (after case, space and end punctuation are normalized) is a noop. `on_duplicate=supersede` uses the same "equal text" rule for the 0.97 skip.
 - `/metrics/extraction-quality` shows `gated` (gate drops, apart from LLM NOOP decisions) and `failed`.
@@ -120,7 +142,6 @@
 
 - **A prune archives and does not delete.** `POST /maintenance/prune` and the scheduled prune set `archived: true` and `_prune_archived_at` on each candidate. `PATCH /memory/{id}` with `archived: false` brings a memory back. A decision or a learning is never a candidate. One run archives at most 500 memories. Before this change, each weekly run permanently deleted the candidates.
 - **The scheduled prune and the scheduled consolidation are off by default.** Set `MAINTENANCE_PRUNE=true` or `MAINTENANCE_CONSOLIDATION=true` to start them. With `MAINTENANCE_ENABLED=true` and no other setting, only the conflict queue runs. If your install used the scheduled consolidation or prune, add the new settings to keep them. Decision record: `docs/decisions/2026-11-29-prune-archives.md`.
-- The image sets `ORT_DISABLE_TELEMETRY=1`. This is a second guard next to the explicit telemetry disable in the server code.
 
 ### Fixed (CLI)
 
