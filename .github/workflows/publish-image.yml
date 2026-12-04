@@ -39,6 +39,13 @@ jobs:
           [ "$(cat mcp-server/assets/backend/BACKEND_VERSION)" = "$V" ] || { echo "::error::BACKEND_VERSION is not $V"; exit 1; }
       - name: Log in to ghcr.io
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Refuse a version that is already published
+        # A published version tag never moves to another commit. Use a new version.
+        run: |
+          if out=$(docker buildx imagetools inspect "$IMAGE:$V" 2>&1); then
+            echo "::error::$IMAGE:$V exists. Publish a new version."; exit 1
+          fi
+          grep -qi "not found" <<<"$out" || { echo "::error::cannot check $IMAGE:$V: $out"; exit 1; }
       - name: Build
         # The web UI files come from the build context "webui". Without it, the build fails.
         run: |

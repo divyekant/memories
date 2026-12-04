@@ -48,6 +48,9 @@ pub const DEFAULT_IDENTICAL_THRESHOLD: f64 = 0.97;
 /// Points in one upsert call (`_chunk_size`).
 const CHUNK: usize = 100;
 /// A batch delete of more IDs than this makes a snapshot first.
+/// The count of safety snapshots (bulk delete, dedupe, reembed) that stay.
+pub const SAFETY_SNAPSHOTS: usize = 3;
+
 const SNAPSHOT_OVER: usize = 10;
 
 #[derive(Debug, thiserror::Error)]
@@ -126,8 +129,27 @@ pub struct Writer {
     /// At most one keyword vector pass at a time (`refresh`).
     pass: Mutex<()>,
     identical_threshold: f64,
+    /// `DUPLICATE_SAME_SOURCE` (Rust only, default on): the duplicate checks
+    /// read only the target source, and "identical" needs equal text. Off
+    /// gives the v5 rule: all sources, and similarity alone.
+    pub same_source: bool,
+    /// `CONSOLIDATION_ARCHIVE` (Rust only, default on): a consolidation
+    /// cluster has one source, and the members are archived. Off gives the
+    /// v5 rule for the parity runs: all sources, and the members are deleted.
+    pub consolidation_archive: bool,
     /// `DATA_DIR`: the snapshot manifest is in `snapshots/manifest.json`.
     data_dir: PathBuf,
+}
+
+/// The text with no case, no extra spaces and no end punctuation.
+fn normalized(text: &str) -> String {
+    let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    t.trim_end_matches(['.', '!', ';', ':']).to_lowercase()
+}
+
+/// True if the two texts are equal after [`normalized`].
+pub fn same_text(a: &str, b: &str) -> bool {
+    normalized(a) == normalized(b)
 }
 
 /// `str(meta.get("source", ""))`.
@@ -216,10 +238,17 @@ impl Writer {
             lock: Mutex::new(()),
             pass: Mutex::new(()),
             identical_threshold,
+            same_source: true,
+            consolidation_archive: true,
             data_dir,
         };
         writer.repair().await?;
         Ok(writer)
+    }
+
+    /// The `source_exact` of a duplicate check for `m`.
+    fn dup_scope<'a>(&self, m: &'a NewMemory, trusted: bool) -> Option<&'a str> {
+        (self.same_source || trusted).then_some(m.source.as_str())
     }
 
     fn e(&self) -> &Engine {
@@ -335,7 +364,7 @@ impl Writer {
         if deduplicate && self.e().count() > 0 {
             let mut keep = Vec::with_capacity(items.len());
             for m in items {
-                let exact = trusted.map(|_| m.source.as_str());
+                let exact = self.dup_scope(&m, trusted.is_some());
                 if self.is_novel(&m.text, DEDUP_THRESHOLD, exact).await?.0 {
                     keep.push(m);
                 }
@@ -450,7 +479,7 @@ impl Writer {
         validate_project_write(&m.text, &m.source, trusted)?;
         let _g = self.lock.lock().await;
         if on_duplicate != "add" && self.e().count() > 0 {
-            let exact = trusted.map(|_| m.source.as_str());
+            let exact = self.dup_scope(&m, trusted.is_some());
             let (novel, top) = self.is_novel(&m.text, DEDUP_THRESHOLD, exact).await?;
             if let (false, Some(top)) = (novel, top) {
                 let top_id = top["id"].clone();
@@ -463,7 +492,10 @@ impl Writer {
                         "hint": format!("memory {top_id} is pinned; unpin it or supersede deliberately"),
                     }));
                 }
-                let identical = sim >= self.identical_threshold;
+                // A changed value can score 0.99 (gate measurement 2026-11-30).
+                let identical = sim >= self.identical_threshold
+                    && (!self.same_source
+                        || same_text(top["text"].as_str().unwrap_or(""), &m.text));
                 if on_duplicate == "skip" || identical {
                     return Ok(json!({
                         "action": "skipped",
@@ -763,10 +795,17 @@ impl Writer {
                 Ok(json!({"id": ids[0], "action": "created"}))
             }
             Some(id) => {
+                // An upsert brings an archived record back. A superseded record
+                // stays archived: its newer version is the live one.
+                let revive = self.record(id as i64).await?.is_some_and(|r| {
+                    r.field("archived").is_some_and(|v| truthy(&v))
+                        && r.field("superseded_by").is_none_or(|v| v.is_null())
+                });
                 let patch = Patch {
                     text: Some(entry.text),
                     source: Some(entry.source),
                     metadata_patch: Some(metadata),
+                    archived: revive.then_some(false),
                     ..Patch::default()
                 };
                 let r = self
@@ -814,12 +853,7 @@ impl Writer {
     /// `delete_memory`: remove the links to the record, then the record.
     pub async fn delete_memory(&self, id: i64, force: bool) -> Result<Value> {
         let _g = self.lock.lock().await;
-        let rec = self.record(id).await?.ok_or_else(|| not_found(id))?;
-        if !force && is_pinned(&rec) {
-            return Err(WriteError::Pinned(format!(
-                "Memory ID {id} is pinned; pass force=true to delete it"
-            )));
-        }
+        let rec = self.deletable(id, force).await?;
         let op = json!({"op": "delete", "id": id});
         let entry = self.begin(&op)?;
         let done = self.delete_steps(id, Some(&rec)).await;
@@ -830,6 +864,22 @@ impl Writer {
             json!({"id": id, "source": source_of(&rec)}),
         );
         Ok(json!({"deleted_id": id, "deleted_text": chars(&text, 100)}))
+    }
+
+    /// The checks of `delete_memory` (with no `force`), with no change. A
+    /// caller that deletes more than one record checks each one first.
+    pub async fn check_delete(&self, id: i64) -> Result<()> {
+        self.deletable(id, false).await.map(|_| ())
+    }
+
+    async fn deletable(&self, id: i64, force: bool) -> Result<Record> {
+        let rec = self.record(id).await?.ok_or_else(|| not_found(id))?;
+        if !force && is_pinned(&rec) {
+            return Err(WriteError::Pinned(format!(
+                "Memory ID {id} is pinned; pass force=true to delete it"
+            )));
+        }
+        Ok(rec)
     }
 
     /// The steps of `delete_memory`: remove the links to `id`, then the record.
@@ -962,6 +1012,8 @@ impl Writer {
     }
 
     /// `_snapshot_before_delete`: a Qdrant snapshot and a manifest entry.
+    /// Only the newest [`SAFETY_SNAPSHOTS`] safety snapshots stay (finding 19);
+    /// a manual snapshot stays until an admin deletes it.
     pub async fn snapshot(&self, reason: &str) -> Result<String> {
         let name = self.e().store.create_snapshot().await?;
         let count = self.e().store.count(None).await?;
@@ -975,10 +1027,47 @@ impl Writer {
         };
         entries.push(json!({"name": name, "reason": reason,
                             "timestamp": now(), "point_count": count}));
+        let safety: Vec<usize> = (0..entries.len())
+            .filter(|&i| entries[i]["reason"] != "manual")
+            .collect();
+        let old = &safety[..safety.len().saturating_sub(SAFETY_SNAPSHOTS)];
+        // Qdrant names a snapshot by the second: an old entry can share the
+        // file of a kept entry.
+        let kept: HashSet<&str> = (0..entries.len())
+            .filter(|i| !old.contains(i))
+            .filter_map(|i| entries[i]["name"].as_str())
+            .collect();
+        let mut gone = HashSet::new();
+        for &i in old {
+            let n = entries[i]["name"].as_str().unwrap_or_default();
+            if kept.contains(n) {
+                gone.insert(i);
+                continue;
+            }
+            match self.e().store.delete_snapshot(n).await {
+                Ok(()) => {
+                    gone.insert(i);
+                }
+                // The file is not there (for example, a new Qdrant container).
+                Err(e) if e.to_string().contains("HTTP 404") => {
+                    gone.insert(i);
+                }
+                Err(e) => tracing::warn!(error = %e, snapshot = n, "an old snapshot stays"),
+            }
+        }
+        let entries: Vec<Value> = entries
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !gone.contains(i))
+            .map(|(_, e)| e)
+            .collect();
+        // A cut manifest would stop each later bulk delete: write, then rename.
+        let tmp = dir.join("manifest.json.tmp");
         std::fs::write(
-            &path,
+            &tmp,
             serde_json::to_vec(&entries).map_err(std::io::Error::other)?,
         )?;
+        std::fs::rename(&tmp, &path)?;
         Ok(name)
     }
 }
@@ -986,6 +1075,18 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_text_ignores_case_spaces_and_end_punctuation() {
+        assert!(same_text(
+            "PostgreSQL 17 on  the droplet.",
+            "postgresql 17 on the droplet"
+        ));
+        assert!(!same_text(
+            "PostgreSQL 17 on the droplet.",
+            "PostgreSQL 16 on the droplet."
+        ));
+    }
 
     #[test]
     fn avgdl_has_a_floor() {

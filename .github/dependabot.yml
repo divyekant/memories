@@ -7,7 +7,7 @@ updates:
       interval: weekly
     cooldown:
       default-days: 2
-    target-branch: rust-rewrite
+    target-branch: main
     groups:
       rust-crates:
         patterns: ["*"]

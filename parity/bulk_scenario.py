@@ -107,10 +107,18 @@ def _delete_cases():
         c("dbs-mid-dry", "POST", "/memory/delete-by-source", json={"source_pattern": "voltis/meet", "dry_run": True}),
         c("dbs-mid", "POST", "/memory/delete-by-source", json={"source_pattern": "voltis/meet", "skip_snapshot": True}),
         _inventory(1),
-        # A prefix with no "/" boundary: "admin" also matches "admin-dashboard".
-        c("dbp-dry", "POST", "/memory/delete-by-prefix",
+        # A prefix that is not at a "/" boundary. Python matches the three sources
+        # "config/a..." below; Rust matches none. See parity/intended.json.
+        c("dbp-sibling-dry", "POST", "/memory/delete-by-prefix",
           json={"source_prefix": "eval/graph/synth/config/a", "dry_run": True}),
-        c("dbp", "POST", "/memory/delete-by-prefix", json={"source_prefix": "eval/graph/synth/config/a"}),
+        # The same three sources, one prefix each, so that the next cases see the same records.
+        c("dbp-dry", "POST", "/memory/delete-by-prefix",
+          json={"source_prefix": "eval/graph/synth/config/admin-dashboard", "dry_run": True}),
+        c("dbp", "POST", "/memory/delete-by-prefix", json={"source_prefix": "eval/graph/synth/config/admin-dashboard"}),
+        c("dbp-2", "POST", "/memory/delete-by-prefix",
+          json={"source_prefix": "eval/graph/synth/config/analytics-pipeline", "skip_snapshot": True}),
+        c("dbp-3", "POST", "/memory/delete-by-prefix",
+          json={"source_prefix": "eval/graph/synth/config/auth-service", "skip_snapshot": True}),
         _inventory(2),
         # A substring of sources that is not their prefix deletes nothing.
         c("dbp-none", "POST", "/memory/delete-by-prefix", json={"source_prefix": "voltis", "skip_snapshot": True}),
@@ -135,6 +143,87 @@ def _delete_cases():
     ]
 
 
+def _duplicate_cases():
+    """Findings 1 and 10 (2026-11-30): the duplicate check of an add reads only the
+    target source, and "identical" needs equal text. See parity/intended.json."""
+    text = "Parity: Drive backup retention for the vault is {}."
+    return [
+        c("dup-seed", "POST", "/memory/add", json={"text": text.format("7 days"), "source": "codex/parity-b"}),
+        # Another source: Python archives the codex record or skips the add.
+        c("dup-other-source", "POST", "/memory/add",
+          json={"text": text.format("1 day"), "source": "claude-code/parity-a", "on_duplicate": "supersede"}),
+        # Same source, one value changed (0.99). Python archives the nearest record of any source.
+        c("dup-changed-value", "POST", "/memory/add",
+          json={"text": text.format("3 days"), "source": "codex/parity-b", "on_duplicate": "supersede"}),
+    ]
+
+
+def _server_field_cases():
+    """Finding 33 (2026-12-01): an upsert unarchives its record; a key that is not
+    admin cannot set server fields in metadata; `new_text` of a supersede has 1 to
+    50,000 characters. Python accepted each of them. See parity/intended.json.
+    The two Python-only writes come last, so the IDs stay the same before them."""
+    up = {"text": "Parity: the fields cache TTL is {}.", "source": "codex/parity-fields", "key": "ttl"}
+    return [
+        c("fields-upsert", "POST", "/memory/upsert", json={**up, "text": up["text"].format("5 min")},
+          save={"fields_id": "id"}),
+        c("fields-archive", "PATCH", "/memory/{{fields_id}}", route="PATCH /memory/{memory_id}",
+          json={"archived": True}),
+        c("fields-upsert-again", "POST", "/memory/upsert", json={**up, "text": up["text"].format("9 min")}),
+        c("fields-upsert-get", "GET", "/memory/{{fields_id}}", route="GET /memory/{memory_id}"),
+        c("fields-supersede-empty", "POST", "/memory/supersede", json={"old_id": "{{fields_id}}", "new_text": ""}),
+        c("fields-add-rw", "POST", "/memory/add",
+          json={"text": "Parity: a fact with a server field.", "source": "codex/parity-fields",
+                "metadata": {"archived": True}}, key="rw"),
+    ]
+
+
+def _extract_failure_cases():
+    """Finding 4 (2026-11-30): the provider is on a closed port. Python completes the job
+    with an error result (rule W7). Rust retries it, then marks it failed. Rust also adds
+    `gated` and `failed` to the extraction metrics. See parity/intended.json."""
+    return [
+        c("quality-new-keys", "GET", "/metrics/extraction-quality", query="period=all"),
+        c("extract-fail-202", "POST", "/memory/extract",
+          json={"messages": "User: the cache TTL is 5 minutes.\nAssistant: Noted.", "source": "claude-code/parity-a"},
+          save={"fail_job": "job_id"}),
+        c("extract-fail-job", "GET", "/memory/extract/{{fail_job}}", route="GET /memory/extract/{job_id}",
+          until={"path": "status", "in": ["completed", "failed"], "timeout_s": 90}),
+    ]
+
+
+def _dedup_archived_cases():
+    """Finding 16 (2026-11-30): a supersede leaves an archived old record and an active
+    new record that are near duplicates. Python pairs them, and its dedup removes the
+    higher ID, the active record. Rust leaves archived records out of the scan. See
+    parity/intended.json."""
+    return [
+        c("dedup-archived-old", "POST", "/memory/add",
+          json={"text": "Parity: the dedup gateway timeout is 30 seconds.", "source": "codex/parity-dedup"},
+          save={"dedup_old": "id"}),
+        c("dedup-archived-supersede", "POST", "/memory/supersede",
+          json={"old_id": "{{dedup_old}}", "new_text": "Parity: the dedup gateway timeout is 45 seconds."}),
+        c("dedup-archived-dry", "POST", "/memory/deduplicate", json={"threshold": 0.8, "dry_run": True}),
+    ]
+
+
+def _keyword_punctuation_cases():
+    """Finding 15 (2026-11-30): v6 strips punctuation at the ends of each keyword token,
+    so the query "61734" matches the stored text "...port 61734.". Python has no keyword
+    match. See parity/intended.json."""
+    src = "codex/parity-kw"
+    return [
+        c("kw-punct-add-a", "POST", "/memory/add",
+          json={"text": "Parity: the relay listens on port 61734.", "source": src}),
+        c("kw-punct-add-b", "POST", "/memory/add",
+          json={"text": "Parity: the backup relay listens on port 61999.", "source": src}),
+        c("kw-punct-search", "POST", "/search",
+          json={"query": "61734", "hybrid": True, "vector_weight": 0.0, "k": 2, "source_prefix": src}),
+    ]
+
+
 def build():
     keys = [x for x in scenario._key_cases() if x["name"] in ("keys-create-ro", "keys-create-rw", "keys-update")]
-    return scenario.fill(seed.build() + keys + _error_cases() + _delete_cases())
+    return scenario.fill(seed.build() + keys + _error_cases() + _delete_cases() + _duplicate_cases()
+                         + _extract_failure_cases() + _dedup_archived_cases()
+                         + _keyword_punctuation_cases() + _server_field_cases())

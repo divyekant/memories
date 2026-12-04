@@ -1,6 +1,8 @@
 //! Score rules of `memory_engine.py` (v5.19.0): tokens, rounding, recency,
 //! confidence, the temporal filter, the signal weights and `relative_score`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::pydt::PyDateTime;
 
 /// Python `round(x, digits)`: the nearest decimal, ties to even on the
@@ -22,11 +24,43 @@ pub fn py_split(text: &str) -> Vec<&str> {
     text.split(is_py_space).filter(|t| !t.is_empty()).collect()
 }
 
-/// Python `text.lower().split()`: the BM25 tokens of a stored text.
+/// ASCII punctuation and the common Unicode quotes, dashes and stops.
+fn is_punct(c: char) -> bool {
+    c.is_ascii_punctuation()
+        || matches!(c,
+            '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}' | '\u{3001}'..='\u{3003}'
+            | '\u{3008}'..='\u{3011}' | '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff20}'
+            | '\u{a1}' | '\u{ab}' | '\u{bb}' | '\u{bf}')
+}
+
+/// A token without punctuation at its ends (finding 15, a v6 change). A
+/// token of only punctuation stays, so the token count is the v5 count.
+fn trim_token(t: &str) -> &str {
+    match t.trim_matches(is_punct) {
+        "" => t,
+        s => s,
+    }
+}
+
+static TRIM_PUNCTUATION: AtomicBool = AtomicBool::new(true);
+
+/// `KEYWORD_TRIM_PUNCTUATION` (Rust only, default on). `false` keeps the
+/// v5.19.0 tokens, for the parity runs. Set it once at the start.
+pub fn set_trim_punctuation(on: bool) {
+    TRIM_PUNCTUATION.store(on, Ordering::Relaxed);
+}
+
+pub fn trim_punctuation() -> bool {
+    TRIM_PUNCTUATION.load(Ordering::Relaxed)
+}
+
+/// The BM25 tokens of a stored text or a query: Python `text.lower().split()`,
+/// then [`trim_token`] on each token if [`trim_punctuation`] is on.
 pub fn doc_tokens(text: &str) -> Vec<String> {
+    let trim = trim_punctuation();
     py_split(&text.to_lowercase())
         .into_iter()
-        .map(str::to_owned)
+        .map(|t| if trim { trim_token(t) } else { t }.to_owned())
         .collect()
 }
 

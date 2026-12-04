@@ -171,9 +171,13 @@ fn audn_prompts_and_decisions_match_python() {
 fn single_call_matches_python() {
     for c in cases("single_call") {
         let n = c["max_facts"].as_u64().unwrap() as usize;
-        let (system, user) = single_call_prompts(s(&c["messages"]), rules(&c), n);
+        let messages = s(&c["messages"]);
+        let (system, user) = single_call_prompts(messages, rules(&c));
         assert_eq!(system, s(&c["prompt"]["system"]));
-        assert_eq!(user, s(&c["prompt"]["user"]));
+        // Python cut the text at max_facts * 500 characters; Rust sends all of it.
+        let head = "Extract and classify facts from this conversation:\n\n";
+        assert_eq!(user, format!("{head}{messages}"));
+        assert!(user.starts_with(s(&c["prompt"]["user"])));
         assert_eq!(
             json!(parse_single_call(s(&c["reply"]), n).unwrap()),
             c["output"]

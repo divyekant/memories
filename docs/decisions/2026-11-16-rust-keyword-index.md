@@ -13,7 +13,7 @@ The Rust code must follow these rules:
 
 | Item | Rule |
 |---|---|
-| Document tokens | `text.lower().split()`, the same as `MemoryEngine._rebuild_bm25_now`. No stopword removal. |
+| Document tokens | `text.lower().split()`, the same as `MemoryEngine._rebuild_bm25_now`. No stopword removal. Changed on 2026-12-01: punctuation at the two ends of each token is removed, on the document side and on the query side (`2026-12-01-keyword-token-punctuation.md`). |
 | Query tokens | The rule of `MemoryEngine._bm25_query_tokens`: lowercase, split on white space, strip `?` at the end, remove the stopwords. If no token stays, use all the tokens. |
 | Token index | FNV-1a 32-bit hash of the UTF-8 bytes of the token. If two tokens of one document have the same hash, add their weights. |
 | Document weight | `tf * (k1 + 1) / (tf + k1 * (1 - b + b * dl / avgdl))`, with `k1` 1.5 and `b` 0.75. |

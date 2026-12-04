@@ -38,6 +38,10 @@ const PAYLOAD_INDEXES: [(&str, FieldType); 8] = [
 
 const ID_PAGE: u32 = 10_000;
 
+/// The limit of each gRPC call (the client default is 5 s). After a write
+/// past the limit, the store reads the points back (finding 27).
+const GRPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("qdrant: {0}")]
@@ -198,6 +202,7 @@ impl QdrantStore {
     pub fn new(settings: &QdrantSettings, collection: &str) -> Result<Self, StoreError> {
         let client = Qdrant::from_url(&settings.grpc_url)
             .api_key(settings.api_key.clone())
+            .timeout(GRPC_TIMEOUT)
             .skip_compatibility_check()
             .build()?;
         Ok(Self {
@@ -583,6 +588,7 @@ impl QdrantStore {
             return Ok(());
         }
         let mut structs = Vec::with_capacity(points.len());
+        let mut sent = Vec::with_capacity(points.len());
         for p in points {
             if p.dense.len() as u64 != dim {
                 return Err(StoreError::BadDimension {
@@ -601,15 +607,49 @@ impl QdrantStore {
                 ),
             ]);
             structs.push(PointStruct::new(p.record.id, vectors, payload));
+            sent.push(p.record);
         }
-        self.client
+        let done = self
+            .client
             .upsert_points(
                 UpsertPointsBuilder::new(&self.collection, structs)
                     .wait(self.wait)
                     .ordering(self.ordering),
             )
-            .await?;
-        Ok(())
+            .await;
+        let ids: Vec<u64> = sent.iter().map(|r| r.id).collect();
+        self.settle(done, &ids, &sent).await
+    }
+
+    /// True if the points of `id_list` hold exactly `records`: an ID with no
+    /// record in `records` has no point.
+    pub async fn holds(&self, id_list: &[u64], records: &[Record]) -> Result<bool, StoreError> {
+        let got: HashMap<u64, Record> = self
+            .get_many(id_list)
+            .await?
+            .into_iter()
+            .map(|r| (r.id, r))
+            .collect();
+        Ok(got.len() == records.len() && records.iter().all(|r| got.get(&r.id) == Some(r)))
+    }
+
+    /// The result of a write call. A failed call can still be in effect in
+    /// Qdrant (for example, after a timeout): if a read shows `records` in
+    /// the points of `id_list`, the write succeeded.
+    async fn settle<T>(
+        &self,
+        done: Result<T, qdrant_client::QdrantError>,
+        id_list: &[u64],
+        records: &[Record],
+    ) -> Result<(), StoreError> {
+        let Err(e) = done else { return Ok(()) };
+        match self.holds(id_list, records).await {
+            Ok(true) => {
+                tracing::warn!(error = %e, "a Qdrant write failed, but a read shows it in effect");
+                Ok(())
+            }
+            _ => Err(e.into()),
+        }
     }
 
     /// Replace the keyword vector of each point of `points`. The dense vector
@@ -723,7 +763,8 @@ impl QdrantStore {
     pub async fn replace_payload(&self, record: &Record) -> Result<(), StoreError> {
         self.op("replace_payload");
         let payload = Payload::from(checked_payload(record)?);
-        self.client
+        let done = self
+            .client
             .overwrite_payload(
                 SetPayloadPointsBuilder::new(&self.collection, payload)
                     .points_selector(PointsIdsList {
@@ -732,8 +773,9 @@ impl QdrantStore {
                     .wait(self.wait)
                     .ordering(self.ordering),
             )
-            .await?;
-        Ok(())
+            .await;
+        self.settle(done, &[record.id], std::slice::from_ref(record))
+            .await
     }
 
     pub async fn delete(&self, id_list: &[u64]) -> Result<(), StoreError> {
@@ -741,15 +783,16 @@ impl QdrantStore {
         if id_list.is_empty() {
             return Ok(());
         }
-        self.client
+        let done = self
+            .client
             .delete_points(
                 DeletePointsBuilder::new(&self.collection)
                     .points(PointsIdsList { ids: ids(id_list) })
                     .wait(self.wait)
                     .ordering(self.ordering),
             )
-            .await?;
-        Ok(())
+            .await;
+        self.settle(done, id_list, &[]).await
     }
 
     /// One page of records in ID order, from `offset` (an ID). Returns the

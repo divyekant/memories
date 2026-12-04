@@ -52,6 +52,11 @@ const TRIM_INTERVAL: Duration = Duration::from_secs(60);
 const IDLE_POLL: Duration = Duration::from_secs(1);
 /// The tries to write the result of a job before the job stays `running`.
 const WRITE_TRIES: u32 = 5;
+/// A repeat of a `POST /memory/extract` request (same key, source, options
+/// and messages) gets the first job while that job is queued or running, or
+/// up to 1 hour after it completed. A hook resends a spooled request after a
+/// timeout (finding 5), so the first job can still run.
+pub const REPEAT_WINDOW_SEC: f64 = 3600.0;
 
 /// The settings of the queue, with the Python names.
 #[derive(Clone, Debug)]
@@ -237,7 +242,12 @@ pub fn spawn_workers(state: &Arc<AppState>) -> Vec<tokio::task::JoinHandle<()>> 
 async fn worker(state: Arc<AppState>, pipeline: Arc<dyn Pipeline>, id: u64) {
     let ex = &state.extract;
     let mut last_trim = Instant::now();
+    let mut stop = state.shutdown.subscribe();
     loop {
+        // At shutdown, take no new job (finding 13).
+        if *stop.borrow() {
+            return;
+        }
         let claimed = blocking(&ex.queue, |q| q.claim(&utc_now_iso())).await;
         let job = match claimed {
             Ok(Some(job)) => job,
@@ -248,6 +258,7 @@ async fn worker(state: Arc<AppState>, pipeline: Arc<dyn Pipeline>, id: u64) {
                 }
                 tokio::select! {
                     _ = ex.wake.notified() => {}
+                    _ = stop.changed() => {}
                     _ = tokio::time::sleep(IDLE_POLL) => {}
                 }
                 continue;
@@ -275,17 +286,18 @@ async fn worker(state: Arc<AppState>, pipeline: Arc<dyn Pipeline>, id: u64) {
             }
         }
         let delay = ex.cfg.retry_delay * job.attempts;
-        let mut done = Ok(());
+        let mut done = Ok(false);
         for n in 0..WRITE_TRIES {
             let (id2, out) = (job_id.clone(), outcome.clone());
+            // `Ok(true)`: the job is failed for good.
             done = blocking(&ex.queue, move |q| match out {
-                Ok(result) => q.complete(&id2, &utc_now_iso(), result),
-                Err(PipelineError::Retry(err)) => q
-                    .fail(&id2, &utc_now_iso(), &err, MAX_TRIES, delay)
-                    .map(drop),
-                Err(PipelineError::Fatal { error, result }) => {
-                    q.fail_now(&id2, &utc_now_iso(), &error, result)
+                Ok(result) => q.complete(&id2, &utc_now_iso(), result).map(|_| false),
+                Err(PipelineError::Retry(err)) => {
+                    q.fail(&id2, &utc_now_iso(), &err, MAX_TRIES, delay)
                 }
+                Err(PipelineError::Fatal { error, result }) => q
+                    .fail_now(&id2, &utc_now_iso(), &error, result)
+                    .map(|_| true),
             })
             .await;
             if done.is_ok() {
@@ -293,9 +305,18 @@ async fn worker(state: Arc<AppState>, pipeline: Arc<dyn Pipeline>, id: u64) {
             }
             tokio::time::sleep(Duration::from_millis(200 << n)).await;
         }
-        if let Err(e) = done {
-            // The job stays `running`; the next start puts it back in the queue.
-            tracing::error!(job_id, error = %e, "state.db: cannot write the job result");
+        match (done, &outcome) {
+            (
+                Ok(true),
+                Err(PipelineError::Retry(err) | PipelineError::Fatal { error: err, .. }),
+            ) => {
+                log_failure(&state, &source, err);
+            }
+            (Err(e), _) => {
+                // The job stays `running`; the next start puts it back in the queue.
+                tracing::error!(job_id, error = %e, "state.db: cannot write the job result");
+            }
+            _ => {}
         }
         trim(ex).await;
     }
@@ -314,6 +335,25 @@ fn completed(state: &AppState, job_id: &str, source: &str, result: &Value) {
             "conflict_count": count("conflict_count"),
         }),
     );
+}
+
+/// The usage row of a failed job: its error, and 0 for each count.
+fn log_failure(state: &AppState, source: &str, error: &str) {
+    if let Some(u) = &state.usage {
+        u.log(Row::Outcome {
+            source: source.to_string(),
+            extracted: 0,
+            stored: 0,
+            updated: 0,
+            deleted: 0,
+            noop: 0,
+            conflict: 0,
+            fallback: 0,
+            links_created: 0,
+            gated: 0,
+            error: error.to_string(),
+        });
+    }
 }
 
 /// The usage rows of a finished extraction: the outcome, and the tokens of
@@ -342,6 +382,8 @@ fn log_outcome(state: &AppState, source: &str, result: &Value) {
         links_created: result["links_created"]
             .as_array()
             .map_or(0, |a| a.len() as i64),
+        gated: n("gated_count"),
+        error: String::new(),
     });
     let Some(provider) = &state.extract.provider else {
         return;
@@ -627,6 +669,41 @@ fn trusted_authorship(auth: &AuthContext, headers: &HeaderMap) -> Value {
     json!({"author": pid, "origin_client": client, "contributors": [], "source_memory_ids": []})
 }
 
+/// The idempotency key of an extract request: a hash of the caller key, the
+/// source, the options and the messages.
+fn repeat_key(auth: &AuthContext, b: &ExtractBody) -> String {
+    let all = json!([
+        auth.key_id,
+        b.source,
+        b.context,
+        b.debug,
+        b.dry_run,
+        b.document_at,
+        b.promotion_context,
+        b.messages
+    ]);
+    crate::keys::hash_key(&all.to_string())
+}
+
+/// The 202 reply for a job: new, a repeat, or finished at once.
+fn accepted(job_id: &str, status: &str, depth: u64, repeat: bool) -> Response {
+    let mut body = json!({
+        "job_id": job_id,
+        "status": status,
+        "queue_depth": depth,
+        "result_url": format!("/memory/extract/{job_id}"),
+    });
+    if repeat {
+        body["repeat"] = json!(true);
+    }
+    (StatusCode::ACCEPTED, Json(body)).into_response()
+}
+
+fn state_db_error(e: impl std::fmt::Display) -> Response {
+    tracing::error!(error = %e, "state.db: extract job read or write failed");
+    internal_error()
+}
+
 // ---- Routes --------------------------------------------------------------------
 
 pub async fn enqueue(
@@ -663,6 +740,41 @@ pub async fn enqueue(
     } else {
         auth.prefixes.clone()
     };
+    let effective = if body.source.is_empty() {
+        "extract/unknown"
+    } else {
+        &body.source
+    };
+    let mut profile = ex.profiles.lock().unwrap().resolve(effective);
+    let key = repeat_key(&auth, &body);
+    if profile.get("enabled") == Some(&json!(false)) {
+        // Python ignored `enabled: false`. The job completes with no LLM call.
+        let job_id = uuid4_hex();
+        let now = utc_now_iso();
+        let job = json!({
+            "job_id": job_id, "status": "completed", "source": body.source,
+            "context": body.context, "message_length": body.messages.chars().count(),
+            "created_at": now, "started_at": now, "completed_at": now,
+            "auth_key_id": auth.key_id,
+            "result": {"actions": [], "extracted_count": 0, "stored_count": 0,
+                       "updated_count": 0, "deleted_count": 0,
+                       "skipped_reason": "profile_disabled"},
+        });
+        let id = job_id.clone();
+        blocking(&ex.queue, move |q| q.insert_finished(&id, &job))
+            .await
+            .map_err(state_db_error)?;
+        let depth = stats(ex).await?.depth;
+        return Ok(accepted(&job_id, "completed", depth, false));
+    }
+    let k = key.clone();
+    let first = blocking(&ex.queue, move |q| q.repeat_of(&k, REPEAT_WINDOW_SEC))
+        .await
+        .map_err(state_db_error)?;
+    if let Some((job_id, status)) = first {
+        let depth = stats(ex).await?.depth;
+        return Ok(accepted(&job_id, &status, depth, true));
+    }
     if ex.pipeline.is_none() {
         if !ex.cfg.fallback.enabled {
             return Err(deny(
@@ -676,6 +788,7 @@ pub async fn enqueue(
             headers: &headers,
             body: &body,
             allowed: allowed.as_deref(),
+            key: &key,
         };
         return fb.run(&state).await;
     }
@@ -700,12 +813,6 @@ pub async fn enqueue(
         "auth_key_id": auth.key_id,
         "trusted_authorship": authorship,
     });
-    let effective = if body.source.is_empty() {
-        "extract/unknown"
-    } else {
-        &body.source
-    };
-    let mut profile = ex.profiles.lock().unwrap().resolve(effective);
     if body.dry_run {
         profile.insert("dry_run".into(), json!(true));
     }
@@ -722,14 +829,21 @@ pub async fn enqueue(
         "promotion_context": body.promotion_context,
     });
     let (id, max) = (job_id.clone(), ex.cfg.queue_max);
-    let added = blocking(&ex.queue, move |q| q.enqueue(&id, &job, &request, max))
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "state.db: enqueue failed");
-            internal_error()
-        })?;
+    let added = blocking(&ex.queue, move |q| {
+        q.enqueue_once(&id, &job, &request, max, &key, REPEAT_WINDOW_SEC)
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "state.db: enqueue failed");
+        internal_error()
+    })?;
     let depth = match added {
         Enqueue::Queued { depth } => depth,
+        Enqueue::Repeat {
+            job_id,
+            status,
+            depth,
+        } => return Ok(accepted(&job_id, &status, depth, true)),
         Enqueue::Full { depth } => {
             let retry = (depth / ex.cfg.workers.max(1) + 1).clamp(1, 30);
             tracing::warn!("Extract queue full: depth={depth} max={max}");
@@ -863,6 +977,7 @@ struct Fallback<'a> {
     headers: &'a HeaderMap,
     body: &'a ExtractBody,
     allowed: Option<&'a [String]>,
+    key: &'a str,
 }
 
 impl Fallback<'_> {
@@ -923,13 +1038,15 @@ impl Fallback<'_> {
                 }
             }
         }
-        let (id, stored) = (job_id.clone(), job.clone());
-        blocking(&ex.queue, move |q| q.insert_finished(&id, &stored))
-            .await
-            .map_err(|e| {
-                tracing::error!(error = %e, "state.db: fallback job write failed");
-                internal_error()
-            })?;
+        let (id, stored, key) = (job_id.clone(), job.clone(), self.key.to_owned());
+        blocking(&ex.queue, move |q| {
+            q.insert_finished_once(&id, &stored, Some(&key))
+        })
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "state.db: fallback job write failed");
+            internal_error()
+        })?;
         trim(ex).await;
         let source = if body.source.is_empty() {
             "extract/fallback"
@@ -1046,15 +1163,16 @@ pub async fn commit(
         document_at: None,
         gate: false,
         threshold: 0.0,
-        // The caller approved each action: keep the Python error.
+        // The caller approved each action: keep the Python error or skip.
         foreign_add: false,
+        refused_add: false,
     };
     match exec.run(&approved, &facts).await {
         Ok(r) => Ok(Json(r)),
         Err(ExecError::Policy(m)) => {
             Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, m).into_response())
         }
-        Err(ExecError::Internal(m)) => {
+        Err(ExecError::Internal(m) | ExecError::Retry(m)) => {
             tracing::error!(error = %m, "extract commit failed");
             Err(internal_error())
         }

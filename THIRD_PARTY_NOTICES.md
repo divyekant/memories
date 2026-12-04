@@ -12,7 +12,7 @@ after a dependency change. CI runs it with `--check`.
 | Component | Version | License | Source |
 |---|---|---|---|
 | Debian base image (`debian:trixie-slim`) and `ca-certificates` | trixie | Several free licenses, see `/usr/share/doc/*/copyright` in the image | https://www.debian.org |
-| Embedding model `sentence-transformers/all-MiniLM-L6-v2` (downloaded at the first start, not in the image) | Hub revision of the first start | Apache-2.0 | https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2 |
+| Embedding model `sentence-transformers/all-MiniLM-L6-v2` (downloaded at the first start, not in the image) | Hub commit `1110a24` at a new download (sha256 checked) | Apache-2.0 | https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2 |
 | Qdrant (separate container, not in the image) | 1.15.4 | Apache-2.0 | https://github.com/qdrant/qdrant |
 
 ## Python server v5 (rollback reference)
@@ -179,7 +179,7 @@ uv run pip-licenses --from=mixed --format=markdown
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-url/ |
 | pin-project | 1.1.13 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project |
 | pin-project-internal | 1.1.13 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project |
-| pin-project-lite | 0.2.17 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/pkg-config-rs |
 | potential_utf | 0.1.6 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | ppv-lite86 | 0.2.21 | MIT OR Apache-2.0 | https://github.com/cryptocorrosion/cryptocorrosion |

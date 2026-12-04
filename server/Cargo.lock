@@ -1228,10 +1228,11 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "memories-embed"
-version = "6.0.0"
+version = "7.0.0"
 dependencies = [
  "reqwest",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokenizers",
  "tokio",
@@ -1240,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "memories-engine"
-version = "6.0.0"
+version = "7.0.0"
 dependencies = [
  "memories-embed",
  "memories-store",
@@ -1255,7 +1256,7 @@ dependencies = [
 
 [[package]]
 name = "memories-extract"
-version = "6.0.0"
+version = "7.0.0"
 dependencies = [
  "axum",
  "regex",
@@ -1269,7 +1270,7 @@ dependencies = [
 
 [[package]]
 name = "memories-server"
-version = "6.0.0"
+version = "7.0.0"
 dependencies = [
  "axum",
  "clap",
@@ -1298,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "memories-store"
-version = "6.0.0"
+version = "7.0.0"
 dependencies = [
  "futures-util",
  "memories-types",
@@ -1313,7 +1314,7 @@ dependencies = [
 
 [[package]]
 name = "memories-types"
-version = "6.0.0"
+version = "7.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1496,9 +1497,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"

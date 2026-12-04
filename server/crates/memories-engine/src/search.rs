@@ -493,14 +493,20 @@ impl Engine {
 
     /// `MemoryEngine.is_novel` with no scope (the `/memory/is-novel` route):
     /// a vector search with k = 1, which reinforces its hit as in Python.
+    /// `allowed` limits the check to the sources of a scoped key.
     pub async fn is_novel(
         &self,
         text: &str,
         threshold: f64,
+        allowed: Option<Vec<String>>,
     ) -> Result<(bool, Option<Value>), EngineError> {
         let args = SearchArgs {
             query: text.to_owned(),
             k: 1,
+            scope: Scope {
+                allowed_prefixes: allowed,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let top = self.search(&args, true).await?.into_iter().next();

@@ -20,8 +20,18 @@ use crate::StateError;
 /// after the call, as the Python `extract_queue.qsize()` after `put_nowait`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Enqueue {
-    Queued { depth: u64 },
-    Full { depth: u64 },
+    Queued {
+        depth: u64,
+    },
+    Full {
+        depth: u64,
+    },
+    /// A job with the same key is queued, running, or completed in the window.
+    Repeat {
+        job_id: String,
+        status: String,
+        depth: u64,
+    },
 }
 
 /// A job that a worker took from the queue.
@@ -77,6 +87,16 @@ impl JobQueue {
                  finished_at REAL
              );
              CREATE INDEX IF NOT EXISTS idx_extract_jobs_status ON extract_jobs(status, seq);",
+        )?;
+        // `dedup_key`: the request hash of `enqueue_once` (a later column).
+        let has_key = conn
+            .prepare("SELECT 1 FROM pragma_table_info('extract_jobs') WHERE name = 'dedup_key'")?
+            .exists([])?;
+        if !has_key {
+            conn.execute_batch("ALTER TABLE extract_jobs ADD COLUMN dedup_key TEXT")?;
+        }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_extract_jobs_dedup ON extract_jobs(dedup_key)",
         )?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -164,18 +184,77 @@ impl JobQueue {
         request: &Value,
         max_depth: u64,
     ) -> Result<Enqueue, StateError> {
+        self.with_tx(|tx| Self::insert(tx, job_id, job, request, max_depth, None))
+    }
+
+    /// `enqueue`, unless a job with `key` is queued or running, or completed
+    /// less than `window_sec` ago: then that job (`Enqueue::Repeat`).
+    pub fn enqueue_once(
+        &self,
+        job_id: &str,
+        job: &Value,
+        request: &Value,
+        max_depth: u64,
+        key: &str,
+        window_sec: f64,
+    ) -> Result<Enqueue, StateError> {
         self.with_tx(|tx| {
-            let depth = Self::depth(tx)?;
-            if depth >= max_depth {
-                return Ok(Enqueue::Full { depth });
+            if let Some((job_id, status)) = Self::repeat(tx, key, window_sec)? {
+                let depth = Self::depth(tx)?;
+                return Ok(Enqueue::Repeat {
+                    job_id,
+                    status,
+                    depth,
+                });
             }
-            tx.execute(
-                "INSERT INTO extract_jobs (job_id, status, request, job, enqueued_at)
-                 VALUES (?1, 'queued', ?2, ?3, ?4)",
-                params![job_id, request.to_string(), job.to_string(), now()],
-            )?;
-            Ok(Enqueue::Queued { depth: depth + 1 })
+            Self::insert(tx, job_id, job, request, max_depth, Some(key))
         })
+    }
+
+    fn insert(
+        tx: &Connection,
+        job_id: &str,
+        job: &Value,
+        request: &Value,
+        max_depth: u64,
+        key: Option<&str>,
+    ) -> Result<Enqueue, StateError> {
+        let depth = Self::depth(tx)?;
+        if depth >= max_depth {
+            return Ok(Enqueue::Full { depth });
+        }
+        tx.execute(
+            "INSERT INTO extract_jobs (job_id, status, request, job, enqueued_at, dedup_key)
+             VALUES (?1, 'queued', ?2, ?3, ?4, ?5)",
+            params![job_id, request.to_string(), job.to_string(), now(), key],
+        )?;
+        Ok(Enqueue::Queued { depth: depth + 1 })
+    }
+
+    fn repeat(
+        tx: &Connection,
+        key: &str,
+        window_sec: f64,
+    ) -> rusqlite::Result<Option<(String, String)>> {
+        tx.query_row(
+            "SELECT job_id, status FROM extract_jobs WHERE dedup_key = ?1
+               AND (status IN ('queued', 'running')
+                    OR (status = 'completed' AND finished_at >= ?2))
+             ORDER BY seq DESC LIMIT 1",
+            params![key, now() - window_sec],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+    }
+
+    /// The job of `enqueue_once` rules for `key`, if there is one.
+    pub fn repeat_of(
+        &self,
+        key: &str,
+        window_sec: f64,
+    ) -> Result<Option<(String, String)>, StateError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Self::repeat(&conn, key, window_sec)?)
     }
 
     /// Take the oldest queued job and mark it `running`. The job body gets
@@ -349,12 +428,22 @@ impl JobQueue {
     /// Store a job that finished outside the queue (the synchronous fallback).
     /// The row status is `job["status"]`.
     pub fn insert_finished(&self, job_id: &str, job: &Value) -> Result<(), StateError> {
+        self.insert_finished_once(job_id, job, None)
+    }
+
+    /// `insert_finished` with the `dedup_key` of `enqueue_once`.
+    pub fn insert_finished_once(
+        &self,
+        job_id: &str,
+        job: &Value,
+        key: Option<&str>,
+    ) -> Result<(), StateError> {
         let status = job["status"].as_str().unwrap_or("failed");
         self.with_tx(|tx| {
             tx.execute(
-                "INSERT INTO extract_jobs (job_id, status, request, job, enqueued_at, finished_at)
-                 VALUES (?1, ?2, '{}', ?3, ?4, ?4)",
-                params![job_id, status, job.to_string(), now()],
+                "INSERT INTO extract_jobs (job_id, status, request, job, enqueued_at, finished_at, dedup_key)
+                 VALUES (?1, ?2, '{}', ?3, ?4, ?4, ?5)",
+                params![job_id, status, job.to_string(), now(), key],
             )?;
             Ok(())
         })
@@ -544,6 +633,62 @@ mod tests {
         let s = q.stats().unwrap();
         assert_eq!((s.depth, s.tracked), (0, 2));
         assert!(q.claim("t").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_repeat_gets_the_first_job() {
+        let dir = TempDir::new("repeat");
+        let q = JobQueue::open(&dir.db()).unwrap();
+        let once = |id: &str, key: &str| {
+            q.enqueue_once(
+                id,
+                &json!({"job_id": id, "status": "queued"}),
+                &json!({}),
+                10,
+                key,
+                60.0,
+            )
+            .unwrap()
+        };
+        assert_eq!(once("a", "k1"), Enqueue::Queued { depth: 1 });
+        let repeat = Enqueue::Repeat {
+            job_id: "a".into(),
+            status: "queued".into(),
+            depth: 1,
+        };
+        assert_eq!(once("b", "k1"), repeat);
+        assert_eq!(once("c", "k2"), Enqueue::Queued { depth: 2 });
+        q.claim("t").unwrap();
+        q.complete("a", "t2", json!({})).unwrap();
+        assert!(
+            matches!(once("d", "k1"), Enqueue::Repeat { ref job_id, ref status, .. }
+            if job_id == "a" && status == "completed")
+        );
+        // A failed job, or one that finished before the window, does not count.
+        q.claim("t").unwrap();
+        q.fail_now("c", "t", "x", None).unwrap();
+        assert_eq!(once("e", "k2"), Enqueue::Queued { depth: 1 });
+        assert_eq!(q.repeat_of("k1", 0.0).unwrap(), None);
+        q.insert_finished_once(
+            "f",
+            &json!({"job_id": "f", "status": "completed"}),
+            Some("k3"),
+        )
+        .unwrap();
+        assert_eq!(
+            q.repeat_of("k3", 60.0).unwrap(),
+            Some(("f".to_string(), "completed".to_string()))
+        );
+        // A state.db of an older binary gets the column.
+        drop(q);
+        let conn = Connection::open(dir.db()).unwrap();
+        conn.execute_batch(
+            "DROP INDEX idx_extract_jobs_dedup; ALTER TABLE extract_jobs DROP COLUMN dedup_key",
+        )
+        .unwrap();
+        drop(conn);
+        let q = JobQueue::open(&dir.db()).unwrap();
+        assert_eq!(q.repeat_of("k1", 60.0).unwrap(), None);
     }
 
     #[test]

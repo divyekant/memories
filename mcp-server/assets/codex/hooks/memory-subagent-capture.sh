@@ -41,7 +41,7 @@ TRANSCRIPT_PATH=$(printf '%s' "$INPUT" | jq -r '.transcript_path // empty')
 AGENT_TRANSCRIPT_PATH=$(printf '%s' "$INPUT" | jq -r '.agent_transcript_path // empty')
 LAST_ASSISTANT_MESSAGE=$(printf '%s' "$INPUT" | jq -r '.last_assistant_message // empty')
 AGENT_TYPE=$(printf '%s' "$INPUT" | jq -r '.agent_type // empty')
-PROJECT=$(_memories_resolve_project "${CWD:-unknown}" 2>/dev/null || basename "${CWD:-unknown}")
+PROJECT=$(_memories_resolve_project "${CWD:-unknown}" "$(printf '%s' "${INPUT:-}" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)" 2>/dev/null || true)
 if [ -n "$AGENT_TRANSCRIPT_PATH" ]; then
   TRANSCRIPT_PATH="$AGENT_TRANSCRIPT_PATH"
 fi

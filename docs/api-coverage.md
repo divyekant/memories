@@ -90,6 +90,8 @@ Feature availability across the three interfaces: REST API, MCP tools, and CLI c
 
 ## Cloud Sync
 
+The v6 server has no Cloud Sync. Each route below answers "Cloud sync not configured" (`GET /sync/status` gives `enabled: false`; the other routes give HTTP 400). The CLI commands say that the server has no Cloud Sync.
+
 | Feature | API | MCP | CLI | Notes |
 |---------|-----|-----|-----|-------|
 | Sync Status | GET /sync/status | -- | `sync status` | No MCP equivalent |

@@ -73,6 +73,8 @@ enum Command {
 const KEY_USAGE_FLUSH: Duration = Duration::from_secs(5);
 /// The interval for writing the `last_reinforced_at` values of searches.
 const REINFORCE_FLUSH: Duration = Duration::from_secs(2);
+/// How long a stop waits for a running extraction job (finding 13).
+const EXTRACT_STOP_WAIT: Duration = Duration::from_secs(30);
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -93,6 +95,10 @@ fn main() -> std::process::ExitCode {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
+    memories_engine::rank::scores::set_trim_punctuation(config::parse_bool(
+        std::env::var("KEYWORD_TRIM_PUNCTUATION").ok().as_deref(),
+        true,
+    ));
 
     // With no command, run `serve`, so that a plain `docker run` starts the server.
     let cli = if args.len() == 1 {
@@ -415,6 +421,10 @@ async fn open_writer(cfg: &Config, state: &AppState) -> Result<Option<Arc<Writer
         .await
         .map_err(|e| e.to_string())?;
     writer.events = state.events.clone();
+    writer.same_source =
+        config::parse_bool(std::env::var("DUPLICATE_SAME_SOURCE").ok().as_deref(), true);
+    writer.consolidation_archive =
+        config::parse_bool(std::env::var("CONSOLIDATION_ARCHIVE").ok().as_deref(), true);
     Ok(Some(Arc::new(writer)))
 }
 
@@ -484,7 +494,8 @@ async fn serve(port: u16, state: Arc<AppState>, migrate_first: Option<Config>) {
     let flusher = tokio::spawn(flush_key_usage_forever(state.clone()));
     let reinforcer = tokio::spawn(flush_reinforcements_forever(state.clone()));
     let refresher = tokio::spawn(refresh_keywords_forever(state.clone()));
-    // A running job stays `running` in state.db at a stop; the next start puts it back.
+    // A job that runs at a stop gets up to 30 s to finish. After that it
+    // stays `running` in state.db, and the next start puts it back.
     let workers = memories_server::extract::spawn_workers(&state);
     let webhooks = memories_server::events::spawn_webhooks(state.clone());
     let history = tokio::spawn(memories_server::history::run(state.clone()));
@@ -521,7 +532,13 @@ async fn serve(port: u16, state: Arc<AppState>, migrate_first: Option<Config>) {
     reinforcer.abort();
     // A stop between two batches is safe: the next start continues the pass.
     refresher.abort();
-    workers.iter().for_each(|w| w.abort());
+    let deadline = tokio::time::Instant::now() + EXTRACT_STOP_WAIT;
+    for w in workers {
+        let abort = w.abort_handle();
+        if tokio::time::timeout_at(deadline, w).await.is_err() {
+            abort.abort();
+        }
+    }
     webhooks.abort();
     history.abort();
     if let Some(s) = scheduler {

@@ -88,7 +88,7 @@ Client (HTTP or MCP)
 - Minimal orchestration around `MemoryEngine`
 - Extraction endpoints (`/memory/extract`, `/extract/status`) with debug trace mode
 - Event streaming (`/events/stream`) and webhook management
-- Audit log endpoint (`/audit/log`) with query and retention
+- Audit log endpoint (`GET /audit`, `POST /audit/purge`) with query and retention
 - Search explainability (`/search/explain`) and quality feedback (`/search/feedback`)
 - Quality efficacy endpoints (`/metrics/quality-summary`, `/metrics/failures`, `/metrics/search-quality`)
 - Maintenance endpoints (`/maintenance/reembed`, `/maintenance/compact`, `/maintenance/consolidate`)
@@ -100,7 +100,7 @@ Client (HTTP or MCP)
 - Hybrid search (vector + BM25 + RRF) with recency boosting and confidence weighting
 - Confidence system: exponential decay over time, reinforcement on search access
 - Memory linking: `add_link`, `get_links`, `delete_link` for lightweight graph edges
-- Backup/restore and optional cloud sync hooks
+- Backup/restore (the cloud sync of v5 is not in the v6 server)
 
 ### `qdrant_store.py` (vector storage)
 
@@ -420,7 +420,6 @@ distinct from shell hooks:
 | `PreCompact` | `memory-flush.sh` | Extract facts from the last 20 text messages and clipped built-in tool calls and output before compaction |
 | `PostCompact` | `memory-rehydrate.sh` | Claude/Cursor rehydration; Codex's event is silent (`suppressOutput` only) |
 | `PostToolUse` | `memory-observe.sh` | Observability for memory MCP tool calls |
-| `PostToolUse` | `memory-tool-observe.sh` | Record write/edit/bash context for richer extraction |
 | `PreToolUse` | `memory-guard.sh` | Guard MEMORY.md from direct Write/Edit |
 | `SubagentStop` | `memory-subagent-capture.sh` | Capture learnings from Plan/Explore subagents |
 | `ConfigChange` | `memory-config-guard.sh` | Watchdog for user settings changes |

@@ -3,6 +3,25 @@
 
 MEMORIES_LOG="${MEMORIES_LOG:-$HOME/.config/memories/hook.log}"
 
+# Bash 5.2 puts the match in place of each & in a ${v//p/r} replacement.
+# Turn that off, so that a folder name with & stays as it is.
+shopt -u patsub_replacement 2>/dev/null || true
+
+# A slash at the end of MEMORIES_URL gives //search. Remove it here, once.
+if [ -n "${MEMORIES_URL:-}" ]; then MEMORIES_URL="${MEMORIES_URL%"${MEMORIES_URL##*[!/]}"}"; fi
+
+# Keep an append-only client file under a size limit (bytes, default 1 MiB).
+# Past the limit, keep the newest half, from the first full line.
+_cap_file() {
+  local f="$1" max="${2:-1048576}" size
+  [ -f "$f" ] || return 0
+  size=$(wc -c <"$f" 2>/dev/null) || return 0
+  [ "$((size))" -gt "$max" ] || return 0
+  tail -c "$((max / 2))" "$f" | sed '1d' >"$f.cap.$$" 2>/dev/null && mv "$f.cap.$$" "$f" 2>/dev/null
+  rm -f "$f.cap.$$" 2>/dev/null
+  return 0
+}
+
 # Private in-process binding for active project extraction.  This is populated
 # only when the extraction hook invokes _memories_project_context in its own
 # shell; it is deliberately absent from the emitted context JSON and hook
@@ -15,6 +34,7 @@ _log() {
   logdir=$(dirname "$MEMORIES_LOG")
   [ -d "$logdir" ] || mkdir -p "$logdir" 2>/dev/null || return 0
   echo "$(date -u +%FT%TZ) [$level] [${MEMORIES_HOOK_NAME:-unknown}] $msg" >> "$MEMORIES_LOG" 2>/dev/null
+  _cap_file "$MEMORIES_LOG"
 }
 
 _log_info() { _log "INFO" "$1"; }
@@ -41,6 +61,8 @@ _active_search_metrics_log() {
   if ! printf '%s\n' "$event_json" >> "$metrics_log" 2>/dev/null; then
     _log_warn "Active-search metrics log unavailable: cannot write $metrics_log"
   fi
+  # The metrics scripts read this file, so it keeps more than the hook log.
+  _cap_file "$metrics_log" 10485760
 }
 
 _hash_for_metrics() {
@@ -94,6 +116,37 @@ _active_search_pattern() {
 # referencing the current topic always carry the full mandate.
 _prior_work_extra_pattern() {
   printf '%s' '(^|[^a-z])(weren.?t we|didn.?t we|did we|do we (already|still)|have we|haven.?t we|were we|we were|we did|last time|what version|which version|what mode|how (does|do|did) .{1,60} work|is .{1,40} still|are .{1,40} still|does .{1,40} still|continue|continuing|resume|resuming|pick up where|what about|how about|and for|regarding|still (valid|relevant|true|appl|slow|broken|failing|open|pending)|still on|we.?re still|we are still|don.?t want to change|do not want to change|should we (switch|move|change) to|(okay|fine|good enough|works) for now)([^a-z]|$)'
+}
+
+# Finding 17, part 2: true for a prompt that no person typed, such as a task
+# notification or a message from another agent session. The earlier-work
+# pattern does not apply to such a prompt. A <relay> that cites a person
+# message is a person prompt. A `codex exec` prompt is a person prompt.
+_memories_is_machine_prompt() {
+  local p="${1:-}" prev=""
+  while [ "$p" != "$prev" ]; do
+    prev="$p"
+    p="${p#"${p%%[![:space:]]*}"}"
+    case "$p" in
+      "[SYSTEM NOTIFICATION"*) case "$p" in *$'\n'*) p="${p#*$'\n'}" ;; *) p="" ;; esac ;;
+      "<system-reminder>"*) case "$p" in *"</system-reminder>"*) p="${p#*</system-reminder>}" ;; esac ;;
+    esac
+  done
+  case "$p" in
+    "<task-notification>"*|"<agent-message"*|"<cross-session-message"*|"<project_claude_message"*|"Another Claude session sent a message"*) return 0 ;;
+    "<relay"*) case "$p" in *'<cited author="user"'*) return 1 ;; *) return 0 ;; esac ;;
+  esac
+  return 1
+}
+
+# Finding 17, part 3: true when the hooks search all projects. That is when
+# MEMORIES_RECALL_ALL_PROJECTS is on, or when the hook has no project name
+# (no scoped search). Uses PROJECT and MEMORIES_SOURCE_PREFIXES of the hook.
+_memories_search_all_projects() {
+  case "${MEMORIES_RECALL_ALL_PROJECTS:-0}" in 1|true|TRUE|yes|on) return 0 ;; esac
+  [ -z "${PROJECT:-}" ] && return 0
+  [ -z "${MEMORIES_SOURCE_PREFIXES//[[:space:],]/}" ] && return 0
+  return 1
 }
 
 # Decide how much playbook the UserPromptSubmit hook injects for this prompt.
@@ -185,33 +238,124 @@ _memories_resolve_repo_root() {
   printf '%s' "$resolved"
 }
 
-# Resolve the project name for a cwd while preserving the historical basename
-# fallback for non-git directories and empty input.
-_memories_resolve_project() {
-  local cwd="${1:-}"
-  local fallback
-  fallback=$(basename "${cwd:-unknown}")
-  [ -n "$cwd" ] || { printf '%s' "$fallback"; return 0; }
-  command -v git >/dev/null 2>&1 || { printf '%s' "$fallback"; return 0; }
-  local common
-  common=$(git -C "$cwd" rev-parse --git-common-dir 2>/dev/null) || {
-    printf '%s' "$fallback"
-    return 0
-  }
-  [ -n "$common" ] || { printf '%s' "$fallback"; return 0; }
+# Give the git root name of a folder, or nothing. A worktree gives the name of
+# its main repository.
+_memories_git_root_name() {
+  local cwd="$1" common root
+  command -v git >/dev/null 2>&1 || return 0
+  common=$(git -C "$cwd" rev-parse --git-common-dir 2>/dev/null) || return 0
+  [ -n "$common" ] || return 0
   case "$common" in
     /*) ;;
     *) common="$cwd/$common" ;;
   esac
-  if [ "$(basename "$common")" = ".git" ]; then
-    local root
-    root=$(CDPATH= cd "$(dirname "$common")" 2>/dev/null && pwd)
-    if [ -n "$root" ] && [ "$root" != "/" ]; then
-      printf '%s' "$(basename "$root")"
-      return 0
+  [ "$(basename "$common")" = ".git" ] || return 0
+  root=$(CDPATH= cd "$(dirname "$common")" 2>/dev/null && pwd)
+  [ -n "$root" ] && [ "$root" != "/" ] && basename "$root"
+  return 0
+}
+
+# Return 0 when a name cannot identify a project.
+_memories_generic_project_name() {
+  case "${1:-}" in
+    ""|"/"|"."|".."|unknown|user|users|projects|home|root|tmp|src) return 0 ;;
+  esac
+  [ "$1" = "${USER:-}" ] && return 0
+  [ "$1" = "$(id -un 2>/dev/null)" ] && return 0
+  [ "$1" = "$(basename "${HOME:-/}")" ] && return 0
+  return 1
+}
+
+# List the names of the git repositories directly below a folder.
+_memories_child_repos() {
+  local d
+  for d in "$1"/*/; do
+    [ -e "$d.git" ] && basename "$d"
+  done
+  return 0
+}
+
+# Give the child repository that the tool calls of the transcript touch most.
+_memories_repo_from_transcript() {
+  local cwd="$1" transcript="$2" repos="$3"
+  [ -n "$transcript" ] && [ -f "$transcript" ] || return 0
+  tail -n 400 "$transcript" 2>/dev/null \
+    | jq -r '.message.content? | arrays | .[] | select(.type == "tool_use") | .input | tostring' 2>/dev/null \
+    | grep -oE -- "$(printf '%s' "$cwd" | sed 's/[][\.*^$+?(){}|]/\\&/g')/[A-Za-z0-9._-]+" \
+    | sed "s|.*/||" \
+    | grep -xF -- "$repos" \
+    | sort | uniq -c | sort -rn | awk 'NR == 1 { print $2 }'
+  return 0
+}
+
+# Resolve the project name for writes. Order:
+#   1. MEMORIES_PROJECT.
+#   2. The git root of the folder (a worktree gives its main repository).
+#   3. A removed worktree below <repo>/.claude/worktrees/ gives <repo>.
+#   4. The folder name, if the folder holds no repository.
+#   5. The only repository below the folder.
+#   6. The repository below the folder that the transcript tool calls touch most.
+#   7. "_unscoped", with a log line. A generic name (user, projects, ...) never
+#      is a result.
+_memories_resolve_project() {
+  local cwd="${1:-}" transcript="${2:-}" name repos count
+  name="${MEMORIES_PROJECT:-}"
+  if [ -z "$name" ] && [ -n "$cwd" ]; then
+    name=$(_memories_git_root_name "$cwd")
+    if [ -z "$name" ]; then
+      case "$cwd" in
+        */.claude/worktrees/*) name=$(basename "${cwd%%/.claude/worktrees/*}") ;;
+      esac
+    fi
+    if [ -z "$name" ] && [ -d "$cwd" ]; then
+      repos=$(_memories_child_repos "$cwd")
+      count=$(printf '%s' "$repos" | grep -c . || true)
+      if [ "$count" = "0" ]; then
+        name=$(basename "$cwd")
+      elif [ "$count" = "1" ]; then
+        name="$repos"
+      else
+        name=$(_memories_repo_from_transcript "$cwd" "$transcript" "$repos")
+      fi
+    elif [ -z "$name" ]; then
+      name=$(basename "$cwd")
     fi
   fi
-  printf '%s' "$fallback"
+  if _memories_generic_project_name "$name"; then
+    declare -F _log_warn >/dev/null && _log_warn "No project name for cwd=${cwd:-<empty>}; using _unscoped"
+    name="_unscoped"
+  fi
+  printf '%s' "$name"
+}
+
+# Resolve the project names for recall, one for each line. A folder that holds
+# 2 or more repositories and gives no single project gives each repository.
+_memories_resolve_projects() {
+  local cwd="${1:-}" name
+  name=$(_memories_resolve_project "$@" 2>/dev/null)
+  if [ "$name" = "_unscoped" ] && [ -z "${MEMORIES_PROJECT:-}" ] && [ -n "$cwd" ] && [ -d "$cwd" ]; then
+    _memories_child_repos "$cwd"
+    return 0
+  fi
+  printf '%s\n' "$name"
+}
+
+# Expand {project} in a comma list of source prefix templates, once for each
+# project name of the second argument (one name for each line).
+_memories_expand_prefixes() {
+  local templates="$1" projects="$2" tpl project out=""
+  IFS=',' read -r -a _tpls <<< "$templates"
+  while IFS= read -r project; do
+    [ -n "$project" ] || continue
+    for tpl in "${_tpls[@]}"; do
+      tpl=$(printf '%s' "$tpl" | xargs)
+      [ -n "$tpl" ] || continue
+      tpl="${tpl//\{project\}/$project}"
+      case ",$out," in *",$tpl,"*) continue ;; esac
+      out="${out:+$out,}$tpl"
+    done
+  done <<< "$projects"
+  printf '%s' "$out"
 }
 
 # -- Collaborative project declaration ---------------------------------------
@@ -657,9 +801,9 @@ _memories_project_context() {
     }
   fi
   if [ -n "$key" ]; then
-    response=$(curl -sS --max-time "$call_budget" -H "X-API-Key: $key" -w $'\n%{http_code}' "${url%/}/api/keys/me" 2>/dev/null) || response=""
+    response=$(curl -sS --connect-timeout 2 --max-time "$call_budget" -H @- <<<"X-API-Key: $key" -w $'\n%{http_code}' "${url%/}/api/keys/me" 2>/dev/null) || response=""
   else
-    response=$(curl -sS --max-time "$call_budget" -w $'\n%{http_code}' "${url%/}/api/keys/me" 2>/dev/null) || response=""
+    response=$(curl -sS --connect-timeout 2 --max-time "$call_budget" -w $'\n%{http_code}' "${url%/}/api/keys/me" 2>/dev/null) || response=""
   fi
   http_status=$(printf '%s\n' "$response" | tail -n 1)
   body=$(printf '%s\n' "$response" | sed '$d')
@@ -1042,6 +1186,12 @@ _resolve_env_reference() {
     printf '%s' "$raw"
     return 0
   fi
+  if [ -n "${_MEMORIES_ENV_REF_STRICT:-}" ]; then
+    case "$env_var" in
+      MEMORIES_*) ;;
+      *) printf '%s' "$raw"; return 0 ;;
+    esac
+  fi
   local env_value
   env_value=$(printenv "$env_var" 2>/dev/null || true)
   if [ -n "$env_value" ]; then
@@ -1162,11 +1312,16 @@ _breaker_reset() {
   return 0
 }
 
-# A timeout (curl exit 28) means the backend is slow, not down. Only a failed
-# connection, a TLS failure, or an HTTP error trips the breaker. The budget and
-# cap arguments are kept for callers and are not used.
+# Arguments: the curl exit code, and curl's %{time_connect} when the caller has it.
+# A timeout (curl exit 28) after the connect means the backend is slow, not
+# down: a trip on a slow reply marked a healthy backend down for the whole
+# cooldown, for every session that shares the breaker file (removed in 5.19.0).
+# A timeout with time_connect 0 means no connection was made (the host drops
+# packets), so it trips. A failed connection, a TLS failure, or an HTTP error
+# also trips.
 _should_trip_breaker() {
-  [ "$1" != "28" ]
+  [ "$1" != "28" ] && return 0
+  [[ "${2:-}" =~ ^[0.]+$ ]]
 }
 
 # Health check probes every routed search backend in parallel and leaves
@@ -1202,12 +1357,14 @@ _health_check() {
     # Probe even when the breaker is open: a session start must report what
     # it measured, not a trip that another session made.
     (
-      curl -sf --max-time "$probe_budget" "$url/health" >/dev/null 2>&1
+      connect_time=$(curl -sf --connect-timeout 2 --max-time "$probe_budget" -o /dev/null \
+        -w '\n%{time_connect}' "$url/health" 2>/dev/null)
       probe_rc=$?
+      connect_time="${connect_time##*$'\n'}"
       if [ "$probe_rc" -eq 0 ]; then
         _breaker_reset "$name"
         : > "$tmpdir/up_${backend_idx}"
-      elif ! _should_trip_breaker "$probe_rc"; then
+      elif ! _should_trip_breaker "$probe_rc" "$connect_time"; then
         _log_warn "Memories backend '$name' health probe timed out; treating it as slow"
         : > "$tmpdir/up_${backend_idx}"
       else
@@ -1384,6 +1541,24 @@ _parse_backends_yaml() {
 
 # Resolve the backend config using one precedence shared by activation and
 # loading: explicit env override, project root, payload cwd, then global file.
+# Return 0 when ~/.config/memories/trusted-projects lists the folder. A
+# project .memories/backends.yaml can change the backend URL and the API key,
+# so the hooks read it only from a folder that the user lists there. Write one
+# absolute folder path on each line.
+_memories_project_backends_trusted() {
+  local list="$HOME/.config/memories/trusted-projects" dir line
+  [ -f "$list" ] || return 1
+  dir=$(CDPATH= cd -P "$1" 2>/dev/null && pwd -P) || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"
+    line=$(printf '%s' "$line" | sed -E 's/^[[:space:]]+//;s/[[:space:]]+$//')
+    [ -n "$line" ] || continue
+    line="${line/#\~/$HOME}"
+    [ "$(CDPATH= cd -P "$line" 2>/dev/null && pwd -P)" = "$dir" ] && return 0
+  done < "$list"
+  return 1
+}
+
 _resolve_backends_file() {
   local cwd="${1:-}"
   if [ -n "${MEMORIES_BACKENDS_FILE:-}" ]; then
@@ -1392,11 +1567,11 @@ _resolve_backends_file() {
     return 0
   fi
   local project_dir="${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}"
-  if [ -n "$project_dir" ] && [ -f "$project_dir/.memories/backends.yaml" ]; then
+  if [ -n "$project_dir" ] && [ -f "$project_dir/.memories/backends.yaml" ] && _memories_project_backends_trusted "$project_dir"; then
     printf '%s' "$project_dir/.memories/backends.yaml"
     return 0
   fi
-  if [ -n "$cwd" ] && [ -f "$cwd/.memories/backends.yaml" ]; then
+  if [ -n "$cwd" ] && [ -f "$cwd/.memories/backends.yaml" ] && _memories_project_backends_trusted "$cwd"; then
     printf '%s' "$cwd/.memories/backends.yaml"
     return 0
   fi
@@ -1416,6 +1591,11 @@ _load_backends() {
 
   local config_file=""
   config_file=$(_resolve_backends_file "${CWD:-}" 2>/dev/null) || config_file=""
+  # A project file can use only ${MEMORIES_*} references.
+  case "$config_file" in
+    ""|"${MEMORIES_BACKENDS_FILE:-}"|"$HOME/.config/memories/backends.yaml") _MEMORIES_ENV_REF_STRICT="" ;;
+    *) _MEMORIES_ENV_REF_STRICT=1 ;;
+  esac
 
   if [ -n "$config_file" ] && [ -f "$config_file" ]; then
     # Parse YAML → JSON.  Try Node.js + js-yaml first (best fidelity),
@@ -1434,12 +1614,13 @@ _load_backends() {
       local search_paths="${hooks_dir}/../../../mcp-server/node_modules:${hooks_dir}/../../mcp-server/node_modules"
       search_paths="${search_paths}:$HOME/.config/memories/mcp-server/node_modules"
 
-      raw=$(NODE_PATH="${search_paths}:${NODE_PATH:-}" node -e "
+      raw=$(MEMORIES_ENV_REF_STRICT="${_MEMORIES_ENV_REF_STRICT:-}" NODE_PATH="${search_paths}:${NODE_PATH:-}" node -e "
 try {
   const yaml = require('js-yaml');
   const fs = require('fs');
   const data = yaml.load(fs.readFileSync('${config_file}', 'utf8'));
-  const interp = (v) => { const m = (v||'').match(/\\\$\{(\w+)\}/); return m ? (process.env[m[1]] || v) : v; };
+  const strict = process.env.MEMORIES_ENV_REF_STRICT === '1';
+  const interp = (v) => { const m = (v||'').match(/\\\$\{(\w+)\}/); return m && (!strict || m[1].startsWith('MEMORIES_')) ? (process.env[m[1]] || v) : v; };
   const backends = Object.entries(data.backends || {}).map(([name, cfg]) => {
     const keyRef = String(cfg.api_key || '').match(/\\\$\{([A-Za-z_][A-Za-z0-9_]*)\}/);
     return { name, url: interp(cfg.url || ''), api_key: interp(cfg.api_key || ''), api_key_env: keyRef ? keyRef[1] : '', env_backed: false, scenario: cfg.scenario || '' };
@@ -1596,15 +1777,17 @@ _search_memories_multi() {
 
     # Keep Codex's usage headers and source payload while retaining the status
     # code so authenticated 401s are distinguishable from reachability errors.
-    local raw curl_rc status out
-    raw=$(curl -s --max-time "$call_budget" -w '\n%{http_code}' -X POST "$url/search" \
+    local raw curl_rc status out connect_time
+    raw=$(curl -s --connect-timeout 2 --max-time "$call_budget" -w '\n%{http_code}\n%{time_connect}' -X POST "$url/search" \
       -H "Content-Type: application/json" \
-      -H "X-API-Key: $key" \
+      -H @- <<<"X-API-Key: $key" \
       -H "X-Memories-Client: $usage_client" \
       -H "X-Memories-Session-Id: $usage_session_id" \
       -H "X-Memories-Invocation: $usage_invocation" \
       -d "$body" 2>/dev/null)
     curl_rc=$?
+    connect_time="${raw##*$'\n'}"
+    raw="${raw%$'\n'*}"
     status="${raw##*$'\n'}"
     out="${raw%$'\n'*}"
     if [ $curl_rc -eq 0 ] && [ -n "$raw" ] && [ "$status" != "$raw" ]; then
@@ -1631,7 +1814,7 @@ _search_memories_multi() {
           echo '{"results":[],"count":0,"backend_down":false}'
           ;;
       esac
-    elif _should_trip_breaker "$curl_rc"; then
+    elif _should_trip_breaker "$curl_rc" "$connect_time"; then
       _breaker_trip "$name"
       MEMORIES_BACKEND_DOWN=1
       echo '{"results":[],"count":0,"backend_down":true}'
@@ -1669,14 +1852,16 @@ _search_memories_multi() {
     fi
     attempted=1
     (
-      raw=$(curl -s --max-time "$call_budget" -w '\n%{http_code}' -X POST "$url/search" \
+      raw=$(curl -s --connect-timeout 2 --max-time "$call_budget" -w '\n%{http_code}\n%{time_connect}' -X POST "$url/search" \
         -H "Content-Type: application/json" \
-        -H "X-API-Key: $key" \
+        -H @- <<<"X-API-Key: $key" \
         -H "X-Memories-Client: $usage_client" \
         -H "X-Memories-Session-Id: $usage_session_id" \
         -H "X-Memories-Invocation: $usage_invocation" \
         -d "$body" 2>/dev/null)
       search_rc=$?
+      connect_time="${raw##*$'\n'}"
+      raw="${raw%$'\n'*}"
       status="${raw##*$'\n'}"
       result="${raw%$'\n'*}"
       if [ $search_rc -eq 0 ] && [ -n "$raw" ] && [ "$status" != "$raw" ]; then
@@ -1696,7 +1881,7 @@ _search_memories_multi() {
             _breaker_trip "$name"
             ;;
         esac
-      elif _should_trip_breaker "$search_rc" "$call_budget" 4; then
+      elif _should_trip_breaker "$search_rc" "$connect_time"; then
         _breaker_trip "$name"
       fi
     ) &
@@ -1747,18 +1932,142 @@ _search_memories_multi() {
 
 # -- Multi-Backend Extract -------------------------------------------------
 
+# jq defs for the Stop hook (finding 5): one {role, text} for each user or
+# assistant entry of a Claude Code or a Codex transcript. Tool calls, tool
+# results and injected context (<system-reminder>, relays, the Codex
+# environment and AGENTS.md entries) give no entry.
+_MEMORIES_ENTRY_JQ='def entry_text($blocks):
+  ($blocks | if type == "string" then [{type: "text", text: .}] elif type == "array" then . else [] end)
+  | [ .[]
+      | if (.type == "text" or .type == "input_text" or .type == "output_text") then .text
+        elif .type == "tool_use" and ((.name // "") | test("__(reply|post_message)$")) then .input.text
+        else empty end
+      | strings
+      | select(test("^\\s*<(system-reminder|relay|project_claude_message|cross-session-message|environment_context|user_instructions|permissions)[\\s>]") | not)
+      | select(test("^\\s*# AGENTS\\.md instructions") | not) ]
+  | join(" ");
+def entry:
+  if .type == "response_item" and (.payload.type // "") == "message" then
+    {role: (.payload.role // ""), text: entry_text(.payload.content)}
+  elif .type == "user" or .type == "assistant" then
+    {role: .type, text: entry_text(.message.content // "")}
+  else empty end
+  | select((.role == "user" or .role == "assistant") and (.text | test("\\S")));'
+
+# Prints the new part of a session as a JSON array of texts, each of at most
+# $3 characters: each user and assistant text after the last call for the
+# session, whole. A text longer than $3 is split, never cut.
+_memories_new_turn_parts() {
+  local transcript="$1" session="$2" cap="${3:-8000}"
+  local dir="${MEMORIES_STATE_DIR:-$HOME/.config/memories}/extract-offsets"
+  local first_bytes="${MEMORIES_EXTRACT_FIRST_BYTES:-2000000}"
+  local key file size off=0 end tmp partial parts
+  [ -f "$transcript" ] || return 1
+  key=$(printf '%s' "${session:-$transcript}" | cksum | tr ' ' '-')
+  file="$dir/$key"
+  size=$(wc -c <"$transcript" | tr -d ' ')
+  if [ -f "$file" ]; then
+    off=$(cat "$file" 2>/dev/null || printf '0')
+    case "$off" in ''|*[!0-9]*) off=0 ;; esac
+    [ "$off" -le "$size" ] || off=0
+  elif [ "$size" -gt "$first_bytes" ]; then
+    # The first call of a session that started before this rule.
+    off=$((size - first_bytes))
+  fi
+  tmp=$(mktemp "${TMPDIR:-/tmp}/memories-turn.XXXXXX") || return 1
+  tail -c +"$((off + 1))" "$transcript" 2>/dev/null | head -c "$((size - off))" >"$tmp"
+  end=$size
+  # A line without its newline is still in progress: keep it for the next call.
+  if [ -s "$tmp" ] && [ "$(tail -c 1 "$tmp" | wc -l | tr -d ' ')" -eq 0 ]; then
+    partial=$(tail -n 1 "$tmp" | wc -c | tr -d ' ')
+    end=$((size - partial))
+  fi
+  parts=$(jq -Rnc --argjson cap "$cap" "$_MEMORIES_ENTRY_JQ"'
+    [inputs | fromjson? | entry | .role + ": " + .text]
+    | reduce (.[] | . as $m | range(0; $m | length; $cap) | $m[.:. + $cap]) as $p ([];
+        if length > 0 and ((.[-1] | length) + 2 + ($p | length)) <= $cap
+        then .[-1] += "\n\n" + $p else . + [$p] end)' <"$tmp" 2>/dev/null) || parts=""
+  rm -f "$tmp"
+  [ -n "$parts" ] || return 1
+  if (umask 077; mkdir -p "$dir") 2>/dev/null; then
+    printf '%s' "$end" >"$file.tmp.$$" && mv "$file.tmp.$$" "$file"
+    find "$dir" -type f -mtime +30 -delete 2>/dev/null || true
+  fi
+  printf '%s' "$parts"
+}
+
+# The spool keeps a request body that no backend took (finding 5). The file
+# has the URL and the body, never the key. The next Stop hook sends it again.
+_MEMORIES_SPOOL_DIR="${MEMORIES_SPOOL_DIR:-$HOME/.config/memories/spool}"
+
+_extract_spool_add() {
+  local url="$1" name="$2" body="$3" dir="$_MEMORIES_SPOOL_DIR" max="${MEMORIES_SPOOL_MAX_FILES:-50}" f n
+  (umask 077; mkdir -p "$dir") 2>/dev/null || return 1
+  f="$dir/$(date -u +%Y%m%d%H%M%S)-$$-$RANDOM.json"
+  (umask 077; jq -nc --arg u "$url" --arg n "$name" --argjson b "$body" '{url: $u, name: $n, body: $b}' >"$f.tmp") \
+    && mv "$f.tmp" "$f" || { rm -f "$f.tmp"; return 1; }
+  find "$dir" -name '*.json' -mtime +7 -delete 2>/dev/null || true
+  n=$(ls -1 "$dir" 2>/dev/null | grep -c '\.json$' || true)
+  if [ "$n" -gt "$max" ]; then
+    ls -1 "$dir" | grep '\.json$' | sort | head -n "$((n - max))" | while read -r old; do rm -f "$dir/$old"; done
+    _log_warn "Extract spool is full; removed the $((n - max)) oldest file(s)"
+  fi
+  _log_warn "Extract kept in the spool for backend $name"
+}
+
+# The spool files that exist now, oldest first.
+_extract_spool_list() {
+  local dir="$_MEMORIES_SPOOL_DIR"
+  [ -d "$dir" ] || return 0
+  # A claim older than 10 minutes is from a hook that stopped: free it.
+  find "$dir" -name '*.json.sending.*' -mmin +10 2>/dev/null | while read -r c; do mv "$c" "${c%.sending.*}"; done
+  ls -1 "$dir" 2>/dev/null | grep '\.json$' | sort | sed "s|^|$dir/|"
+}
+
+# Sends the spool files of $1 (one path on each line) again. A resend after a
+# timeout can run a second job for the same text; extraction then finds the
+# records of the first job.
+_extract_spool_flush() {
+  local list="${1:-}" backends f claim url name body backend status
+  [ -n "$list" ] || return 0
+  backends=$(_get_backends_for_op "extract" 2>/dev/null) || return 0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    claim="$f.sending.$$"
+    mv "$f" "$claim" 2>/dev/null || continue
+    url=$(jq -r '.url // empty' "$claim" 2>/dev/null || true)
+    name=$(jq -r '.name // "default"' "$claim" 2>/dev/null || true)
+    body=$(jq -c '.body' "$claim" 2>/dev/null || true)
+    backend=$(printf '%s' "$backends" | jq -c --arg u "$url" '[.[] | select(.url == $u)][0] // empty' 2>/dev/null || true)
+    if [ -z "$url" ] || [ -z "$body" ] || [ "$body" = "null" ]; then
+      rm -f "$claim"; continue
+    fi
+    if [ -z "$backend" ]; then
+      mv "$claim" "$f"; continue
+    fi
+    status=$(_extract_post "$url" "$(printf '%s' "$backend" | jq -r '.api_key // empty')" "$body" 30)
+    case "$status" in
+      2??) rm -f "$claim"; _log_info "Spooled extract sent to backend $name" ;;
+      000|429|5??) mv "$claim" "$f"; return 0 ;;
+      *) rm -f "$claim"; _log_error "Spooled extract refused by backend $name (HTTP $status)" ;;
+    esac
+  done <<<"$list"
+}
+
 _extract_multi() {
   local messages="$1"
   local source="$2"
   local context="${3:-stop}"
   local promotion_context="${4:-}"
 
-  local backends
+  local backends spool=1
   if [ -n "${_MEMORIES_PROJECT_BACKEND_SNAPSHOT:-}" ]; then
     # Active project extraction must use the exact backend and credential that
     # authenticated the project context.  Do not rediscover routing after
     # /api/keys/me; a changed config must not reroute or change credentials.
     backends=$(printf '%s' "$_MEMORIES_PROJECT_BACKEND_SNAPSHOT" | jq -c '[.]')
+    # A body bound to the project credential never goes to the spool.
+    spool=0
     # Do not retain the credential beyond the one extraction routing decision.
     _MEMORIES_PROJECT_BACKEND_SNAPSHOT=""
   elif [ "${PROJECT_CONTEXT_ACTIVE:-false}" = "true" ]; then
@@ -1806,8 +2115,12 @@ _extract_multi() {
         # The extract queue is full. Retry later in the background, so the
         # hook does not hold the session and the job is not dropped.
         _log_warn "Extract queue full on backend $name (HTTP $status); retrying in the background"
-        _extract_retry_later "$url" "$key" "$body" "$name" </dev/null >/dev/null 2>&1 &
+        _extract_retry_later "$url" "$key" "$body" "$name" "$spool" </dev/null >/dev/null 2>&1 &
         disown 2>/dev/null || true
+        ;;
+      000|5??)
+        _log_error "Extract failed for backend $name (HTTP $status)"
+        if [ "$spool" = 1 ]; then _extract_spool_add "$url" "$name" "$body" || true; fi
         ;;
       *) _log_error "Extract failed for backend $name (HTTP $status)" ;;
     esac
@@ -1817,9 +2130,9 @@ _extract_multi() {
 # POST /memory/extract once. Prints the HTTP status, or 000 when no response.
 _extract_post() {
   local url="$1" key="$2" body="$3" max_time="$4" raw
-  raw=$(curl -s --max-time "$max_time" -w '\n%{http_code}' -X POST "$url/memory/extract" \
+  raw=$(curl -s --connect-timeout 2 --max-time "$max_time" -w '\n%{http_code}' -X POST "$url/memory/extract" \
     -H "Content-Type: application/json" \
-    -H "X-API-Key: $key" \
+    -H @- <<<"X-API-Key: $key" \
     -d "$body" 2>/dev/null) || true
   printf '%s' "${raw##*$'\n'}"
 }
@@ -1827,7 +2140,7 @@ _extract_post() {
 _MEMORIES_EXTRACT_RETRY_DELAYS="${MEMORIES_EXTRACT_RETRY_DELAYS:-5 15 45 120}"
 
 _extract_retry_later() {
-  local url="$1" key="$2" body="$3" name="$4" delay status=""
+  local url="$1" key="$2" body="$3" name="$4" spool="${5:-0}" delay status=""
   for delay in $_MEMORIES_EXTRACT_RETRY_DELAYS; do
     sleep "$delay"
     status=$(_extract_post "$url" "$key" "$body" 30)
@@ -1838,5 +2151,52 @@ _extract_retry_later() {
     esac
   done
   _log_error "Extract failed for backend $name after retries (HTTP $status)"
+  case "$status" in
+    000|429|5??) if [ "$spool" = 1 ]; then _extract_spool_add "$url" "$name" "$body" || true; fi ;;
+  esac
   return 1
+}
+
+# The auto-memory folder of Claude Code for a project folder (finding 31).
+# Claude Code changes each character that is not a letter or a digit to "-".
+# shortcut: no hash for a name longer than 200 characters; add it if Claude Code paths get that long.
+_memories_auto_memory_dir() {
+  printf '%s/.claude/projects/%s/memory' "$HOME" "$(printf '%s' "$1" | sed 's/[^a-zA-Z0-9]/-/g')"
+}
+
+# The record of the memory ids that memory-query.sh gave as text to a
+# session (finding 17). One small owner-only file for each session.
+_memories_injected_file() {
+  printf '%s/injected/%s' "${MEMORIES_STATE_DIR:-$HOME/.config/memories}" "$(printf '%s' "$1" | cksum | tr ' ' '-')"
+}
+
+# Prints the JSON results on stdin without the ids that session $1 got before.
+_memories_drop_injected() {
+  local file
+  file=$(_memories_injected_file "$1")
+  if [ -f "$file" ]; then
+    jq -c --rawfile seen "$file" '($seen | split("\n") | map(select(. != "") | {(.): true}) | add // {}) as $s
+      | map(select($s[(.id // .memory_id // "" | tostring)] | not))'
+  else
+    cat
+  fi
+}
+
+# Adds the ids of the JSON results on stdin to the record of session $1.
+# Keeps the newest 500 ids, and removes records older than 7 days.
+_memories_record_injected() {
+  local file dir
+  file=$(_memories_injected_file "$1")
+  dir=$(dirname "$file")
+  (umask 077; mkdir -p "$dir") 2>/dev/null || return 1
+  (umask 077
+    { cat "$file" 2>/dev/null || true; jq -r '.[] | (.id // .memory_id // empty) | tostring'; } \
+      | awk '!seen[$0]++' | tail -n 500 >"$file.tmp.$$") && mv "$file.tmp.$$" "$file" || { rm -f "$file.tmp.$$"; return 1; }
+  find "$dir" -type f -mtime +7 -delete 2>/dev/null || true
+}
+
+# The context lost the injected text at compaction: forget the record.
+_memories_reset_injected() {
+  [ -n "$1" ] && rm -f "$(_memories_injected_file "$1")"
+  return 0
 }

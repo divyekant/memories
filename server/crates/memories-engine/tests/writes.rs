@@ -391,3 +391,65 @@ async fn writes_touch_only_their_records_and_cost_the_same_at_each_size() {
     assert_eq!(calls["patch-meta-pin"].get("replace_payload"), Some(&1));
     assert_eq!(calls["delete-batch"].get("delete"), Some(&1));
 }
+
+/// Findings 1 and 10 (2026-11-30): a similar record is not the same record. The
+/// duplicate checks read only the target source, and "identical" needs equal text.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Qdrant server (QDRANT_TEST_URL) and the model"]
+async fn duplicate_checks_stay_in_the_target_source() {
+    let s = setup("dupscope").await;
+    let w = &s.writer;
+    let add = |text: &'static str, source: &'static str, dedup: bool| async move {
+        w.add_memories(vec![mem(text, source)], dedup, None)
+            .await
+            .unwrap()
+    };
+    let doctrine = |text: &'static str| async move {
+        w.add_with_doctrine(mem(text, "claude-code/a"), "supersede", None)
+            .await
+            .unwrap()
+    };
+    let other = add(
+        "Google Drive backup retention for Memories is 7 days.",
+        "codex/b",
+        false,
+    )
+    .await[0];
+
+    // Another source: the add is stored, and the other record stays (was: archived, 0.959).
+    let r = doctrine("Google Drive backup retention for Memories is 1 day.").await;
+    assert_eq!(r["action"], "added", "{r}");
+    assert_eq!(w.get(other as i64).await.unwrap().field("archived"), None);
+
+    // The legacy dedup flag also reads only the target source.
+    let ids = add(
+        "Google Drive backup retention for Memories is 7 days.",
+        "wip/c",
+        true,
+    )
+    .await;
+    assert_eq!(ids.len(), 1);
+
+    // Same source, one value changed (0.99): supersede, not "identical".
+    let old = add(
+        "The staging database is PostgreSQL 16 on the main droplet.",
+        "claude-code/a",
+        false,
+    )
+    .await[0];
+    let r = doctrine("The staging database is PostgreSQL 17 on the main droplet.").await;
+    assert_eq!(
+        (r["action"].clone(), r["superseded"].clone()),
+        (json!("superseded"), json!(old)),
+        "{r}"
+    );
+
+    // Equal text after case, space and end punctuation: identical, skipped.
+    let r = doctrine("the staging database is  PostgreSQL 17 on the main droplet").await;
+    assert_eq!(
+        (r["action"].clone(), r["reason"].clone()),
+        (json!("skipped"), json!("identical")),
+        "{r}"
+    );
+    s.cleanup().await;
+}

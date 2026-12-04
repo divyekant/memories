@@ -27,7 +27,8 @@ use crate::{
     shell::{Client, internal_error},
     validate::{Fields, finish, int},
     writes::{
-        audit, body_loc, err, failed, parse, path_id, require_write, server_error, trusted, writer,
+        audit, body_loc, err, failed, parse, path_id, refuse_server_fields, require_write,
+        server_error, trusted, writer,
     },
 };
 
@@ -126,8 +127,9 @@ pub async fn delete_by_prefix(
     let (prefix, dry_run, skip_snapshot) = delete_body(map, "source_prefix")?;
     require_write(&auth, &prefix)?;
     let w = writer(&state)?;
+    // Each record must pass the write check, as in delete-by-source.
     let r = w
-        .delete_by_prefix(&prefix, skip_snapshot, dry_run)
+        .delete_by_prefix_where(&prefix, skip_snapshot, dry_run, |s| auth.can_write(s))
         .await
         .map_err(|e| failed(e, false))?;
     Ok(success(r))
@@ -160,7 +162,7 @@ pub async fn delete_memories(
     require_write(&auth, &source)?;
     let w = writer(&state)?;
     let r = w
-        .delete_by_prefix(&source, false, false)
+        .delete_by_prefix_where(&source, false, false, |s| auth.can_write(s))
         .await
         .map_err(|e| failed(e, false))?;
     let count = r["deleted_count"].as_i64().unwrap_or(0);
@@ -180,7 +182,8 @@ pub async fn supersede(
     let (old_id, new_text, source) = parse(map, |m, loc, errors| {
         let old_id = req_int(m, "old_id", errors);
         let mut f = Fields::new(m, loc, errors);
-        let text = f.string("new_text", true, (0, usize::MAX), None);
+        // Python accepted an empty text of any length.
+        let text = f.string("new_text", true, (1, 50_000), None);
         let source = f.string("source", false, (0, usize::MAX), None);
         Some((old_id?, text?, source.unwrap_or_default()))
     })?;
@@ -228,6 +231,7 @@ pub async fn supersede_by_id(
     });
     let (id, (text, source, metadata)) =
         finish(errors, id.zip(fields)).map_err(IntoResponse::into_response)?;
+    refuse_server_fields(&auth, metadata.as_ref())?;
     let trusted = trusted(&auth, &headers);
     if auth.role == "read-only" {
         return Err(err(

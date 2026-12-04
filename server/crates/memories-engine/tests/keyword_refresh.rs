@@ -234,3 +234,46 @@ async fn a_pass_changes_only_keyword_vectors_continues_after_a_stop_and_does_not
     assert!(p <= Duration::from_millis(250), "add p95 {p:?}");
     s.cleanup(w).await;
 }
+
+/// Finding 15: a store whose last pass used the tokenizer before
+/// `TOKENIZER_VERSION` gets one pass at the next start, also with fewer than
+/// `min_records` records. The pass is the normal background pass.
+#[tokio::test]
+#[ignore = "needs QDRANT_TEST_URL and the embedding model"]
+async fn a_pass_of_an_older_tokenizer_starts_one_new_pass() {
+    use memories_engine::keyword::TOKENIZER_VERSION;
+
+    let s = Setup::new("tokenizer");
+    let w = s.start().await;
+    let rule = RefreshRule::default();
+    add_many(&w, 30, 6, "t").await;
+    w.refresh_keywords(&rule).await.unwrap().unwrap();
+    assert!(!w.keyword_refresh_due(&rule).unwrap());
+
+    // The state of the binary before the version: a completed pass with no
+    // tokenizer value, and a keyword vector of the old tokens.
+    w.engine
+        .state
+        .set_meta(&[("keyword_pass_tokenizer", "")])
+        .unwrap();
+    let first = w.engine.store.ids().await.unwrap()[0];
+    w.engine
+        .store
+        .update_keyword_vectors(vec![(first, vec![(1, 1.0)])])
+        .await
+        .unwrap();
+    drop(w);
+
+    let w = s.start().await;
+    assert!(
+        w.keyword_refresh_due(&rule).unwrap(),
+        "the start after the deploy"
+    );
+    let report = w.refresh_keywords(&rule).await.unwrap().unwrap();
+    assert_eq!(report.records, 30);
+    assert_exact(&snapshot(&w).await, current_avgdl(&w));
+    let st = w.engine.state.keyword_pass().unwrap();
+    assert_eq!(st.tokenizer, Some(TOKENIZER_VERSION));
+    assert!(!w.keyword_refresh_due(&rule).unwrap(), "one pass only");
+    s.cleanup(w).await;
+}

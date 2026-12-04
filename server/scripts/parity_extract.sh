@@ -39,7 +39,10 @@ ro_key="$(curl -sf -X POST "http://127.0.0.1:$port/api/keys" -H "X-API-Key: $key
   -d '{"name": "parity-ro", "role": "read-only", "prefixes": ["claude-code/"]}' |
   .venv/bin/python -c 'import json,sys; print(json.load(sys.stdin)["key"])')"
 
-cases="extract-status,extract-202,extract-job,extract-job-404,extract-ro-403"
+# extract-job is not here: Python completes a job with a provider failure, and
+# Rust retries it, then fails it. The bulk case extract-fail-job checks this
+# difference (docs/decisions/2026-11-30-extract-failure-retry.md).
+cases="extract-status,extract-202,extract-job-404,extract-ro-403"
 status=0
 .venv/bin/python -m parity replay --base-url "http://127.0.0.1:$port" --allow-nonempty \
   --only "$cases" --var "key:ro=$ro_key" --out "$work/replay.ndjson"

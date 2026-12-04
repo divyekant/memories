@@ -6,7 +6,7 @@ Works with **Claude Code**, **Claude Desktop**, **Claude Chat**, **Codex**, **Op
 
 **v6.0.0 runs a Rust server.** It has the same HTTP API as the Python server v5, with about 3x faster search under load and a quarter of the memory. Clients do not change. See [the 6.0.0 notes](CHANGELOG.md) and [the upgrade and rollback runbook](docs/rust-rewrite/cutover-runbook.md).
 
-**Key capabilities (v6.0.0):**
+**Key capabilities (v7.0.0):**
 - **Hybrid search** — BM25 + vector + recency + feedback + confidence + graph (6-signal RRF fusion with PPR-scored graph expansion)
 - **Write doctrine** — corrections supersede instead of being dropped: a colliding write replaces the similar memory and archives the old version with a supersedes link (`on_duplicate: supersede|skip|add`); agents update facts via `memory_update`
 - **Secret redaction** — credential-shaped content (API keys, JWTs, tokens, URL credentials) is redacted before any extraction LLM call or storage, with a context guard that spares placeholders and localhost DSNs
@@ -200,56 +200,13 @@ step. No production memory is seeded by this implementation.
 
 ## Shared project memory (Phase 2 promotion gate)
 
-Phase 2 is private-first and model-reviewed, but remains inert by default:
+The v6 server supports only the `off` mode of project promotion:
 
 ```bash
 PROJECT_PROMOTION_MODE=off
 ```
 
-Upgrade the backend first and verify the v5.15.1 pruning-safety hotfix (every
-`project/` source is protected from scheduled and manual pruning/consolidation)
-before upgrading client hooks or MCP packages. Then run the managed-key
-isolation check from fresh sessions: exactly one backend; `type: "managed"`
-keys with stable `principal_id`; each principal can read the shared prefix but
-cannot read the other principal's private prefix. An admin/environment key,
-missing principal, revoked key, or multi-backend setup fails closed.
-
-After those checks, a reviewed repository must explicitly add
-`promotion: {mode: shadow}` to `.memories/project.yaml`, set
-`PROJECT_PROMOTION_MODE=shadow`, and set the measured
-`PROJECT_PROMOTION_RELEVANCE_THRESHOLD`. Shadow records would-promote evidence but
-never writes a new shared target. Do not add `.memories/project.yaml`, activate
-FPLGuru, or seed project history in this implementation PR. The exact
-provider-backed fixture command is:
-
-```bash
-uv run python eval/run_promotion_eval.py --fixtures eval/fixtures/project_promotion_v1.jsonl --threshold <candidate-threshold> --output /tmp/promotion-eval.json
-```
-
-Pre-register the exact provider/model/policy/threshold identity and retain
-three consecutive attempts; every report must pass. The versioned suite must
-have at least 100 weighted fixtures and 100 distinct transcripts, at least 95%
-precision, at least 85% recall, zero unsafe high-risk promotions, and zero
-high-risk approve reviews before deterministic vetoes. Before
-`auto` is considered, live evidence must show two weeks, 50 total reviewed
-candidates, 30 manually inspected would-promote outcomes, five would-promote
-outcomes from each principal, and zero unsafe live outcomes. A classifier or
-reviewer policy/provider/model change resets prior approvals and restarts the
-time and volume gates. Alert on five new `unreviewable` candidates in one hour
-and separately flag any unresolved item reaching seven days.
-
-Rollback is `PROJECT_PROMOTION_MODE=off`; it stops new review and shared-target
-creation while allowing only idempotent finalization/linkage repair already in
-flight. Phase 2 adds no bulk dismissal API, project consolidation, or seed.
-Changing both caps to `auto` does not bulk-publish the shadow backlog:
-`shadow_approved` candidates require individual owner/admin approval in small,
-observed cohorts, while only newly captured auto candidates may promote
-automatically. After a backend restart, promotion remains private until a
-managed project extraction authenticates and reports the current declaration;
-an authenticated repository `off` declaration still stops delayed work.
-The separate FPLGuru shadow evidence record is not created or satisfied by
-this PR. See the [promotion activation playbook](docs/memory-playbook.md) for
-the full operator sequence.
+Do not set `PROJECT_PROMOTION_MODE=shadow` or `auto`. With these values, the v6 server stops at start. The shadow and auto modes were part of the Python server v5.19.0. The [memory playbook](docs/memory-playbook.md) keeps their history.
 
 ---
 
@@ -916,7 +873,7 @@ A blocked domain does not return a tidy 403 — it fails at the proxy's connect 
 
 1. `MEMORIES_DISABLED` truthy always wins — hard off, regardless of anything else.
 2. `MEMORIES_ENABLED` set explicitly — `true`/`1`/`yes`/`on` forces hooks to run even with nothing else configured (falling back to `http://localhost:8900`); `false`/`0`/`no`/`off` forces them off even with a backend configured.
-3. `MEMORIES_ENABLED` unset — auto-detect: active if *any* supported backend source is present (`MEMORIES_URL`, `MEMORIES_BACKENDS_FILE`, `~/.config/memories/backends.yaml`, or a per-project `.memories/backends.yaml`), silent no-op otherwise. Multi-backend installs configure via those files instead of `MEMORIES_URL`, so this gate must recognize all of them, not just the single-backend env var.
+3. `MEMORIES_ENABLED` unset — auto-detect: active if *any* supported backend source is present (`MEMORIES_URL`, `MEMORIES_BACKENDS_FILE`, `~/.config/memories/backends.yaml`, or a per-project `.memories/backends.yaml` in a folder that `~/.config/memories/trusted-projects` lists), silent no-op otherwise. Multi-backend installs configure via those files instead of `MEMORIES_URL`, so this gate must recognize all of them, not just the single-backend env var.
 
 Set `MEMORIES_ENABLED=false` in your own gitignored `.claude/settings.local.json` (or `~/.config/memories/env`) if you want to opt out explicitly instead of relying on auto-detect, or `claude plugin disable --scope local memories@dk-marketplace` to disable the plugin outright — pass `--scope local` explicitly, because a user-scoped disable cannot override the `true` this repo commits at project scope.
 
@@ -935,7 +892,9 @@ Multi-backend is configured via YAML files and is fully backward compatible — 
 
 **Config locations:**
 - Global: `~/.config/memories/backends.yaml`
-- Per-project: `.memories/backends.yaml` (should be gitignored)
+- Per-project: `.memories/backends.yaml` (should be gitignored). The hooks and the MCP server read this file only when `~/.config/memories/trusted-projects` lists the project folder. Write one absolute folder path on each line. A project file can use only `${MEMORIES_*}` variables.
+
+A cloned repository can contain a `.memories/backends.yaml`. Such a file can change the backend URL and send your API key and transcripts to another host. For this reason, the hooks ignore a project file until you add its folder to `trusted-projects`.
 
 **Three tiers:**
 1. **Scenario-based** — pick a preset (`dev+prod`, `personal+shared`, `single`) and routing is automatic
@@ -956,7 +915,7 @@ backends:
     scenario: prod
 ```
 
-Config supports env var interpolation (`${VAR_NAME}`) for API keys and URLs.
+Config supports env var interpolation (`${VAR_NAME}`) for API keys and URLs. In a per-project file, only names that start with `MEMORIES_` are replaced.
 
 Multi-backend works automatically with **Claude Code**, **Codex**, and **Cursor** because their hook paths read `backends.yaml`. **OpenCode** currently uses MCP plus plugin prompt recall and memory-tool telemetry, not shell-hook routing. **OpenClaw** does not yet support multi-backend (it uses skill-based extraction, not hooks).
 
@@ -1147,7 +1106,8 @@ POST /maintenance/consolidate      # LLM-powered merge
 ### Audit
 
 ```
-GET /audit/log?limit=50&source=prefix
+GET /audit?limit=50&offset=0&action=memory.deleted&key_id=<id>&resource_id=<id>
+POST /audit/purge
 ```
 
 Full OpenAPI schema at http://localhost:8900/openapi.json.
@@ -1213,7 +1173,9 @@ The Rust server reads the variables of the v5 Python server, with the same names
 | `METRICS_TREND_SAMPLES` | `120` | Memory trend sample window exposed by `/metrics` |
 | `AUDIT_LOG` | `false` | `true` writes the audit trail to `$DATA_DIR/audit.db` |
 | `USAGE_TRACKING` | (off) | Opt-in usage analytics in `$DATA_DIR/usage.db` |
-| `MAINTENANCE_ENABLED` | `false` | Scheduled consolidation and pruning (needs an extraction provider) |
+| `MAINTENANCE_ENABLED` | `false` | Scheduled maintenance (needs an extraction provider). Runs the conflict queue each day |
+| `MAINTENANCE_PRUNE` | `false` | With `MAINTENANCE_ENABLED`: each week, archive details that are older than 60 days and that no search returned. A prune does not delete |
+| `MAINTENANCE_CONSOLIDATION` | `false` | With `MAINTENANCE_ENABLED`: each day, merge clusters of similar memories with the LLM. The merge deletes the originals |
 | `PORT` | `8000` | Internal service port |
 
 Not used on v6 (the server logs one line if set): `WORKSPACE_DIR`, `EMBED_BASE_URL`, `EMBED_API_KEY`, `EMBED_COLLECTION`, `EMBED_ALLOW_SPACE_REBIND`, `MEMORIES_PERSIST_DELAY_SEC`, `MEMORY_TRIM_*`, `EMBEDDER_AUTO_RELOAD_*`, `EXTRACT_TRAINING_DATA_DIR`, `CLOUD_SYNC_*`, `SHADOW_*`.
@@ -1256,7 +1218,6 @@ Memories supports automatic retrieval/extraction, with client-specific behavior:
 | Subagent start | `memory-subagent-recall.sh` | Injects project memories into subagents at spawn |
 | Subagent stop | `memory-subagent-capture.sh` | Captures decisions from Plan/Explore agents |
 | Tool use observed | `memory-observe.sh` | Logs MCP tool invocations (observability) |
-| Tool use (Write/Edit/Bash) | `memory-tool-observe.sh` | Logs tool observations to session file |
 | File write attempt | `memory-guard.sh` | Blocks direct MEMORY.md writes |
 | Config changed | `memory-config-guard.sh` | Warns if hooks removed from settings |
 | Session end | `memory-commit.sh` | Final extraction pass |
@@ -1378,6 +1339,19 @@ Claude/Cursor read hooks also support an optional `MEMORIES_SOURCE_PREFIXES` env
 `~/.config/memories/env`. It is a comma-separated list of source prefix templates and
 defaults to `claude-code/{project},codex/{project},learning/{project},wip/{project}` for Claude Code and `codex/{project},claude-code/{project},learning/{project},wip/{project}` for Codex.
 OpenCode plugin recall defaults to `opencode/{project},claude-code/{project},codex/{project},learning/{project},wip/{project}`.
+
+The prompt hook and the session-start hooks search only these prefixes. To also search all projects, set `MEMORIES_RECALL_ALL_PROJECTS=1` in `~/.config/memories/env`. A session with no project name still searches all projects.
+
+The hooks replace `{project}` with a project name. They use the first rule that gives a name:
+
+1. The `MEMORIES_PROJECT` environment variable.
+2. The name of the git root of the working folder. A git worktree gives the name of its main repository.
+3. For a removed worktree below `<repo>/.claude/worktrees/`, the name `<repo>`.
+4. If the folder holds no repository, the folder name.
+5. If the folder holds one repository, the name of that repository.
+6. If the folder holds 2 or more repositories (for example a cloud session in `/home/user`), the repository that the tool calls of the session touch most.
+
+The hooks never use a generic name: `user`, `users`, `projects`, `home`, `root`, `tmp`, `src`, the login name or the name of the home folder. If no rule gives a name, captures go to `{client}/_unscoped` and the hook log gets a warning. In a folder with 2 or more repositories, recall searches the sources of each repository.
 
 **Target only Claude, Cursor, or OpenCode (legacy path):**
 ```bash
@@ -1610,15 +1584,9 @@ export GDRIVE_ACCOUNT="your-email@gmail.com"
 ./scripts/backup-gdrive.sh --cleanup
 ```
 
-### Alternative: S3-compatible cloud sync
+### Cloud Sync: not in v6
 
-For S3/MinIO/R2 backends, build with cloud sync enabled:
-
-```bash
-ENABLE_CLOUD_SYNC=true docker compose up -d --build memories
-```
-
-See [CLOUD_SYNC_README.md](CLOUD_SYNC_README.md) for configuration details.
+The v6 server has no Cloud Sync. Each `/sync/*` route answers "Cloud sync not configured", and the server ignores the `CLOUD_SYNC_*` variables. Use the backup scripts above for an off-host copy. [docs/cloud-sync.md](docs/cloud-sync.md) describes the S3 sync of the Python server v5.19.0.
 
 ---
 
@@ -1821,7 +1789,7 @@ Tested on Mac mini M4 Pro, 16GB RAM.
 # Install dependencies
 uv sync                              # core only
 uv sync --extra extract              # with extraction (Anthropic SDK)
-uv sync --extra cloud                # with cloud sync (boto3)
+uv sync --extra cloud                # cloud sync of the Python server v5.19.0 only (boto3)
 
 # Run tests
 uv run pytest -q

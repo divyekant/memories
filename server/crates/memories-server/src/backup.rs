@@ -236,14 +236,18 @@ pub async fn export(
     };
     finish(errors, Some(())).map_err(IntoResponse::into_response)?;
     let w = writer(&state)?;
-    let (header, lines) = export_lines(&w, &f).await.map_err(server_error)?;
-    let mut body = header;
+    let (_, lines) = export_lines(&w, &f).await.map_err(server_error)?;
+    // The header counts the lines that the key can read (Python counted all).
+    let lines: Vec<String> = lines
+        .into_iter()
+        .filter(|(source, _)| auth.can_read(source))
+        .map(|(_, line)| line)
+        .collect();
+    let mut body = header_line(&f, lines.len(), &PyDateTime::now_utc().isoformat_utc());
     body.push('\n');
-    for (source, line) in lines {
-        if auth.can_read(&source) {
-            body.push_str(&line);
-            body.push('\n');
-        }
+    for line in lines {
+        body.push_str(&line);
+        body.push('\n');
     }
     Ok(([(header::CONTENT_TYPE, "application/x-ndjson")], body).into_response())
 }
@@ -759,6 +763,7 @@ async fn import_smart(
         updated: 0,
     };
     let mut novel = Vec::new();
+    let mut replaced: Vec<i64> = Vec::new();
     for r in records {
         if w.engine.count() == 0 {
             novel.push(new_memory(&r));
@@ -786,8 +791,10 @@ async fn import_smart(
         } else {
             let existing = best.get("created_at").and_then(Value::as_str).unwrap_or("");
             if r.created_at.as_str() > existing {
-                if let (Some(id), false) = (best["id"].as_i64(), cross) {
-                    w.delete_memory(id, false).await?;
+                if let (Some(id), false) = (best["id"].as_i64(), cross)
+                    && !replaced.contains(&id)
+                {
+                    replaced.push(id);
                 }
                 novel.push(new_memory(&r));
                 if cross {
@@ -799,9 +806,18 @@ async fn import_smart(
             }
         }
     }
+    // Finding 27: check each match before the first change, and add the new
+    // records before the delete of the old ones. An error then leaves no
+    // record deleted without its replacement.
+    for &id in &replaced {
+        w.check_delete(id).await?;
+    }
     if !novel.is_empty() {
         c.imported = novel.len();
         w.add_memories(novel, false, trusted).await?;
+    }
+    for id in replaced {
+        w.delete_memory(id, false).await?;
     }
     Ok(c)
 }
@@ -822,6 +838,13 @@ pub async fn import(
     let source_remap = fields.string("source_remap", false, (0, 200), None);
     let no_backup = fields.boolean("no_backup", Some(false));
     finish(errors, Some(())).map_err(IntoResponse::into_response)?;
+    if auth.role == "read-only" {
+        // Python let a read-only key start the pre-import backup.
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Read-only keys cannot import memories",
+        ));
+    }
     let strategy = strategy.unwrap_or_else(|| "add".into());
     let no_backup = no_backup.unwrap_or(false);
     let trusted = trusted(&auth, &headers);

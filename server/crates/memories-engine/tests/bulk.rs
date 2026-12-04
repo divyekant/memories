@@ -139,9 +139,10 @@ async fn bulk_deletes_keep_the_python_match_rules() {
     let dry = w.delete_by_source("team/alpha", false, true).await.unwrap();
     assert_eq!(ids(&dry["would_delete"]), vec![r[0], r[1], r[2], r[5]]);
     assert_eq!(dry["count"], 4);
-    // Prefix: the source starts with "team/alpha" (no "/" boundary).
+    // Prefix: "team/alpha" and each source below it, at a "/" boundary
+    // (decision 2026-11-30-prefix-delete-boundary). Not "team/alphabet".
     let dry = w.delete_by_prefix("team/alpha", false, true).await.unwrap();
-    assert_eq!(ids(&dry["would_delete"]), vec![r[0], r[1], r[5]]);
+    assert_eq!(ids(&dry["would_delete"]), vec![r[0], r[1]]);
     let none = w.delete_by_prefix("nothing", false, true).await.unwrap();
     assert_eq!(none, json!({"count": 0, "would_delete": []}));
     assert_eq!(
@@ -150,17 +151,17 @@ async fn bulk_deletes_keep_the_python_match_rules() {
     );
 
     let done = w.delete_by_prefix("team/alpha", true, false).await.unwrap();
-    assert_eq!(done, json!({"deleted_count": 3}));
-    assert!(!s.exists(r[0]) && !s.exists(r[1]) && !s.exists(r[5]));
+    assert_eq!(done, json!({"deleted_count": 2}));
+    assert!(!s.exists(r[0]) && !s.exists(r[1]));
     assert!(
-        s.exists(r[2]) && s.exists(r[4]),
-        "substring match and pinned stay"
+        s.exists(r[2]) && s.exists(r[4]) && s.exists(r[5]),
+        "substring match, pinned and sibling prefix stay"
     );
 
     // A snapshot goes into the manifest unless skip_snapshot.
     let done = w.delete_by_source("alpha", false, false).await.unwrap();
-    assert_eq!(done, json!({"deleted_count": 1}));
-    assert!(!s.exists(r[2]) && s.exists(r[4]) && s.exists(r[3]));
+    assert_eq!(done, json!({"deleted_count": 2}));
+    assert!(!s.exists(r[2]) && !s.exists(r[5]) && s.exists(r[4]) && s.exists(r[3]));
     let manifest: Value =
         serde_json::from_slice(&std::fs::read(s.dir.join("snapshots/manifest.json")).unwrap())
             .unwrap();
@@ -416,5 +417,138 @@ async fn deduplicate_removes_the_later_record_of_same_source_pairs() {
     );
     let src = source_of(&w.get(r[2]).await.unwrap());
     assert_eq!(src, "team/b");
+    s.cleanup().await;
+}
+
+/// Finding 19: `Writer::snapshot` keeps the newest 3 safety snapshots and
+/// deletes the others in Qdrant and in the manifest. A manual snapshot stays.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs QDRANT_TEST_URL and the embedding model"]
+async fn safety_snapshots_keep_the_newest_three() {
+    let s = setup("snapkeep").await;
+    let w = &s.writer;
+    s.add(&[("Alpha.", "team/alpha")]).await;
+    let manual = w.snapshot("manual").await.unwrap();
+    let mut made = Vec::new();
+    for _ in 0..5 {
+        // Qdrant names a snapshot by the second.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        made.push(w.snapshot("pre_delete_batch").await.unwrap());
+    }
+    let manifest: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(s.dir.join("snapshots/manifest.json")).unwrap())
+            .unwrap();
+    let names: Vec<&str> = manifest.iter().filter_map(|e| e["name"].as_str()).collect();
+    let mut want = vec![manual.as_str()];
+    want.extend(made[2..].iter().map(String::as_str));
+    assert_eq!(names, want);
+
+    let url = std::env::var("QDRANT_TEST_URL").unwrap();
+    let grpc = QdrantSettings::from_lookup(|k| (k == "QDRANT_URL").then(|| url.clone()))
+        .unwrap()
+        .grpc_url;
+    let client = qdrant_client::Qdrant::from_url(&grpc)
+        .skip_compatibility_check()
+        .build()
+        .unwrap();
+    let collection = w.engine.store.collection().to_owned();
+    let stored: Vec<String> = client
+        .list_snapshots(collection.as_str())
+        .await
+        .unwrap()
+        .snapshot_descriptions
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    for old in &made[..2] {
+        assert!(!stored.contains(old), "{old} stays in Qdrant");
+    }
+    for keep in want {
+        assert!(stored.iter().any(|n| n == keep), "{keep} is not in Qdrant");
+        let _ = w.engine.store.delete_snapshot(keep).await;
+    }
+    s.cleanup().await;
+}
+
+/// Finding 16 (2026-11-30): the archived old record of a supersede is not a
+/// duplicate of its active replacement, so the dedup keeps the replacement.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs QDRANT_TEST_URL and the model"]
+async fn deduplicate_skips_archived_records() {
+    let s = setup("dedup_arch").await;
+    let w = &s.writer;
+    let r = s
+        .add(&[("The gateway timeout is 30 seconds.", "team/a")])
+        .await;
+    let new = w
+        .supersede(
+            r[0],
+            "The gateway timeout is 45 seconds.".into(),
+            "team/a",
+            None,
+            None,
+        )
+        .await
+        .unwrap()["new_id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        w.deduplicate(0.8, false).await.unwrap(),
+        json!({"duplicate_pairs": 0, "removed": 0, "dry_run": false})
+    );
+    assert!(s.exists(new) && s.exists(r[0]));
+    s.cleanup().await;
+}
+
+/// Finding 21: the scheduled conflict job resolves only a conflict flagged
+/// `min_age_days` ago or more. A new conflict stays for review.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs QDRANT_TEST_URL and the model"]
+async fn a_new_conflict_waits_for_review() {
+    let s = setup("confage").await;
+    let w = &s.writer;
+    let old_a = s.add_meta("Port is 80.", "team/c", json!({})).await;
+    let new_flag = s
+        .add_meta("Port is 8080.", "team/c", json!({"conflicts_with": old_a}))
+        .await;
+    let old_b = s.add_meta("Host is alpha.", "team/c", json!({})).await;
+    let aged_flag = s
+        .add_meta("Host is beta.", "team/c", json!({"conflicts_with": old_b}))
+        .await;
+    let past = |days: i64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_micros() as i64;
+        memories_engine::rank::PyDateTime::from_unix_us(now - days * 86_400_000_000).isoformat_utc()
+    };
+    for (id, days) in [(old_b, 20), (aged_flag, 10)] {
+        let at = past(days);
+        let m = Map::from_iter([
+            ("created_at".to_owned(), json!(at)),
+            ("document_at".to_owned(), json!(at)),
+        ]);
+        w.engine.store.set_payload(&[id as u64], m).await.unwrap();
+    }
+
+    let r = w.resolve_conflicts_older(false, 0, 7).await.unwrap();
+    assert_eq!(
+        r["resolved"],
+        json!([{"kept": aged_flag, "archived": old_b, "flagger": aged_flag}]),
+        "{r}"
+    );
+    assert_eq!(r["waiting_count"], 1);
+    assert_eq!(s.field(old_b, "archived").await, Some(json!(true)));
+    // The new conflict keeps its flag, and no record of it is archived.
+    assert_eq!(
+        s.field(new_flag, "conflicts_with").await,
+        Some(json!(old_a))
+    );
+    assert_eq!(s.field(old_a, "archived").await, None);
+    assert_eq!(s.field(new_flag, "archived").await, None);
+    // The route rule (no age limit) has no `waiting_count`.
+    let route = w.resolve_conflicts(true, 0).await.unwrap();
+    assert!(route.get("waiting_count").is_none());
+    assert_eq!(route["resolved_count"], 1);
     s.cleanup().await;
 }

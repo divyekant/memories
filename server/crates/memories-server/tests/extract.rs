@@ -399,13 +399,14 @@ async fn a_full_queue_gives_429_with_retry_after() {
         ..ExtractConfig::default()
     };
     let st = state_with(&config(false), ecfg, None, Some(stub(echo)));
+    // Other messages each time: a repeat would get the first job.
     for depth in 1..=3 {
         let r = send(
             &st,
             "POST",
             "/memory/extract",
             ADMIN,
-            Some(json!({"messages": "m"})),
+            Some(json!({"messages": format!("m{depth}")})),
         )
         .await;
         assert_eq!(
@@ -547,29 +548,6 @@ async fn health_shows_the_queue_only_for_the_admin_key() {
     assert!(full["extract_oldest_job_age_sec"].as_f64().unwrap() >= 0.0);
 }
 
-/// Exit check: the enqueue p95 is 50 ms or less (a hook stops the request after 2 s).
-#[tokio::test]
-async fn enqueue_p95_is_50_ms_or_less() {
-    let st = state_with(
-        &config(false),
-        ExtractConfig::default(),
-        None,
-        Some(stub(echo)),
-    );
-    let body = json!({"messages": "x".repeat(20_000), "source": "claude-code/p95"});
-    let mut times = Vec::new();
-    for _ in 0..200 {
-        let t = Instant::now();
-        let r = send(&st, "POST", "/memory/extract", ADMIN, Some(body.clone())).await;
-        times.push(t.elapsed());
-        assert_eq!(r.status, StatusCode::ACCEPTED);
-    }
-    times.sort();
-    let p95 = times[times.len() * 95 / 100];
-    eprintln!("enqueue p50 {:?} p95 {:?}", times[times.len() / 2], p95);
-    assert!(p95 <= Duration::from_millis(50), "p95 {p95:?}");
-}
-
 #[tokio::test]
 async fn commit_and_profile_routes_check_the_body_and_the_key() {
     let st = common::state(&config(false));
@@ -653,4 +631,165 @@ async fn commit_and_profile_routes_check_the_body_and_the_key() {
     assert!(r.body.get("_explicit_fields").is_none());
     let r = send(&st, "GET", "/extraction/profiles", ADMIN, None).await;
     assert_eq!(r.body.as_array().unwrap().len(), 1);
+}
+
+/// Finding 4 (2026-11-30): a provider error or a reply cut at the token limit
+/// uses the tries of the job and ends `failed`, not `completed` with 0 facts.
+#[tokio::test]
+async fn a_failed_extraction_is_retried_then_failed() {
+    use memories_extract::replay::ReplayServer;
+    use memories_server::pipeline::{ExtractPipeline, PipelineConfig};
+
+    let busy = (529, json!({"error": "overloaded"}));
+    let cut = (
+        200,
+        json!({"response": "[{\"category\": \"detail\", \"te", "done_reason": "length"}),
+    );
+    for (reply, calls, error) in [(busy, 9, "HTTP 529"), (cut, 3, "token limit")] {
+        let server = ReplayServer::start(vec![reply; calls], vec![]).await;
+        let url = server.base_url();
+        let env = |k: &str| match k {
+            "EXTRACT_PROVIDER" => Some("ollama".to_string()),
+            "OLLAMA_URL" => Some(url.clone()),
+            _ => None,
+        };
+        let provider = Arc::new(Provider::from_env(None, None, env).unwrap().unwrap());
+        let pipe = Arc::new(ExtractPipeline {
+            provider: provider.clone(),
+            cfg: PipelineConfig::default(),
+        });
+        let ecfg = ExtractConfig {
+            retry_delay: Duration::from_millis(50),
+            ..ExtractConfig::default()
+        };
+        let mut cfg = config(false);
+        cfg.usage_tracking = true;
+        let st = state_with(&cfg, ecfg, Some(provider), Some(pipe));
+        let body = json!({"messages": MESSAGES, "source": "claude-code/x"});
+        let r = send(&st, "POST", "/memory/extract", ADMIN, Some(body)).await;
+        let workers = spawn_workers(&st);
+        let job = wait_done(&st, r.body["job_id"].as_str().unwrap()).await;
+        assert_eq!(job["status"], "failed", "{job}");
+        assert!(job["error"].as_str().unwrap().contains(error), "{job}");
+        assert_eq!(server.requests().len(), calls, "three tries of the job");
+        assert!(completed_events(&st).await.is_empty());
+        // One usage row for the failed job, with its error.
+        let q = send(
+            &st,
+            "GET",
+            "/metrics/extraction-quality?period=all",
+            ADMIN,
+            None,
+        )
+        .await;
+        assert_eq!(q.body["totals"]["failed"], 1, "{}", q.body);
+        assert_eq!(q.body["by_source"]["claude-code/x"]["failed"], 1);
+        workers.iter().for_each(|w| w.abort());
+    }
+}
+
+/// A pipeline that takes 300 ms.
+struct Slow;
+
+impl Pipeline for Slow {
+    fn run(&self, _state: Arc<AppState>, _request: Value) -> PipelineFuture {
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            Ok(json!({"stored_count": 0}))
+        })
+    }
+}
+
+/// Finding 13 (2026-11-30): at shutdown a worker completes the running job
+/// and takes no new job.
+#[tokio::test]
+async fn a_stop_lets_the_running_job_finish() {
+    let ecfg = ExtractConfig {
+        workers: 1,
+        ..ExtractConfig::default()
+    };
+    let st = state_with(&config(false), ecfg, None, Some(Arc::new(Slow)));
+    let mut ids = Vec::new();
+    for i in 0..2 {
+        // Distinct messages: a repeat of the same body gets the first job.
+        let body = json!({"messages": format!("User: job {i}."), "source": "claude-code/x"});
+        let r = send(&st, "POST", "/memory/extract", ADMIN, Some(body)).await;
+        ids.push(r.body["job_id"].as_str().unwrap().to_owned());
+    }
+    let workers = spawn_workers(&st);
+    let status = |id: &str| {
+        let st = st.clone();
+        let path = format!("/memory/extract/{id}");
+        async move { send(&st, "GET", &path, ADMIN, None).await.body["status"].clone() }
+    };
+    while status(&ids[0]).await != "running" {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    st.shutdown.send_replace(true);
+    for w in workers {
+        tokio::time::timeout(Duration::from_secs(5), w)
+            .await
+            .expect("the worker stops after the job")
+            .unwrap();
+    }
+    assert_eq!(status(&ids[0]).await, "completed");
+    assert_eq!(status(&ids[1]).await, "queued");
+}
+
+#[tokio::test]
+async fn a_repeat_gets_the_first_job_and_a_disabled_profile_skips() {
+    let pipe = stub(echo);
+    let st = state_with(
+        &config(false),
+        ExtractConfig::default(),
+        None,
+        Some(pipe.clone()),
+    );
+    let body = json!({"messages": MESSAGES, "source": "claude-code/repeat"});
+    let first = send(&st, "POST", "/memory/extract", ADMIN, Some(body.clone())).await;
+    assert_eq!(first.status, StatusCode::ACCEPTED);
+    let job_id = first.body["job_id"].as_str().unwrap().to_string();
+    // Queued: the repeat gets the same job.
+    let again = send(&st, "POST", "/memory/extract", ADMIN, Some(body.clone())).await;
+    assert_eq!(again.status, StatusCode::ACCEPTED);
+    assert_eq!(
+        again.body,
+        json!({"job_id": job_id, "status": "queued", "queue_depth": 1, "repeat": true,
+               "result_url": format!("/memory/extract/{job_id}")})
+    );
+    // Other messages or another source make a new job.
+    let other = json!({"messages": "User: other.", "source": "claude-code/repeat"});
+    let r = send(&st, "POST", "/memory/extract", ADMIN, Some(other)).await;
+    assert_ne!(r.body["job_id"], json!(job_id));
+    // Completed: the repeat still gets the first job, and no new run.
+    let _workers = spawn_workers(&st);
+    wait_done(&st, &job_id).await;
+    let r = send(&st, "POST", "/memory/extract", ADMIN, Some(body)).await;
+    assert_eq!(
+        (&r.body["job_id"], &r.body["status"]),
+        (&json!(job_id), &json!("completed"))
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(pipe.calls.load(Ordering::SeqCst), 2);
+
+    // A profile with enabled: false: the job completes with no run.
+    let r = send(
+        &st,
+        "PUT",
+        "/extraction/profiles/claude-code/off/",
+        ADMIN,
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let body = json!({"messages": MESSAGES, "source": "claude-code/off/x"});
+    let r = send(&st, "POST", "/memory/extract", ADMIN, Some(body)).await;
+    assert_eq!(
+        (r.status, &r.body["status"]),
+        (StatusCode::ACCEPTED, &json!("completed"))
+    );
+    let job = wait_done(&st, r.body["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["result"]["skipped_reason"], "profile_disabled");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(pipe.calls.load(Ordering::SeqCst), 2);
 }

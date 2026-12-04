@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 /// `metadata.json` that it copied.
 pub const DONE_HASH: &str = "migration_metadata_sha256";
 /// The SHA-256 of the `metadata.json` that an unfinished run started from.
-const STARTED_HASH: &str = "migration_started_sha256";
+pub const STARTED_HASH: &str = "migration_started_sha256";
 /// `shadow` or `normal`: the mode of the finished migration.
 pub(crate) const DONE_MODE: &str = "migration_mode";
 pub(crate) const BATCH: usize = 256;
@@ -295,6 +295,7 @@ pub async fn migrate(
         .map_err(|e| e.to_string())?;
     let meta = |k| stores.state.get_meta(k).map_err(|e| e.to_string());
     let path = metadata_path(data_dir);
+    let no_run = done.is_none() && meta(STARTED_HASH)?.is_none();
     if opts.shadow {
         // After a normal migration, memories_v2 is the canonical store: a
         // shadow run would delete or replace the records of the Rust server.
@@ -315,6 +316,17 @@ pub async fn migrate(
                     return Err(resume_changed_message(&path));
                 }
             }
+        }
+    }
+    // A new or lost state.db: memories_v2 can hold records that metadata.json
+    // does not have. A run would add to them or (shadow) delete them.
+    if no_run && stores.new.exists().await.map_err(|e| e.to_string())? {
+        let n = stores.new.count(None).await.map_err(|e| e.to_string())?;
+        if n > 0 {
+            let c = stores.new.collection();
+            return Err(format!(
+                "{c} holds {n} records, but state.db has no record of a migration (a new or lost state.db). The migration stops and does not change the records. To keep them, restore state.db. To migrate metadata.json again, delete the collection {c} first"
+            ));
         }
     }
     check_space(free_space(data_dir)?, space_needed(&legacy))?;
@@ -397,7 +409,7 @@ pub async fn migrate(
         .map_or(0, |d| d.as_secs());
     stores
         .state
-        .finish_keyword_pass(avgdl, now)
+        .finish_keyword_pass(avgdl, now, keyword::tokenizer_version())
         .map_err(|e| e.to_string())?;
     stores
         .state

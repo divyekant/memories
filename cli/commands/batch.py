@@ -44,7 +44,7 @@ def batch_add(ctx, file):
     data = ctx.client.add_batch(memories)
 
     def human(d):
-        added = d.get("added", d.get("count", len(memories)))
+        added = d.get("count", 0)
         click.secho(f"Added {added} memories", fg="green")
 
     ctx.fmt.echo(data, human)
@@ -80,7 +80,7 @@ def batch_delete(ctx, ids):
     data = ctx.client.delete_batch([str(i) for i in ids])
 
     def human(d):
-        deleted = d.get("deleted", len(ids))
+        deleted = d.get("deleted_count", 0)
         click.secho(f"Deleted {deleted} memories", fg="yellow")
 
     ctx.fmt.echo(data, human)
@@ -117,7 +117,7 @@ def batch_upsert(ctx, file):
     data = ctx.client.upsert_batch(memories)
 
     def human(d):
-        count = d.get("count", d.get("upserted", len(memories)))
+        count = d.get("created", 0) + d.get("updated", 0)
         click.secho(f"Upserted {count} memories", fg="green")
 
     ctx.fmt.echo(data, human)

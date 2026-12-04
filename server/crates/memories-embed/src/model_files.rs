@@ -27,6 +27,96 @@ pub fn repo_id(model: &str) -> &str {
     }
 }
 
+/// A model file with a known hash at a fixed Hub commit.
+struct Pin {
+    repo: &'static str,
+    commit: &'static str,
+    file: &'static str,
+    sha256: &'static str,
+}
+
+const MINILM: &str = "sentence-transformers/all-MiniLM-L6-v2";
+const MINILM_COMMIT: &str = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41";
+
+/// The files of the default model at its pinned commit. The list also has the
+/// safetensors weights and the config, so that it stays valid when the server
+/// reads those files in place of the ONNX file.
+const PINS: &[Pin] = &[
+    Pin {
+        repo: MINILM,
+        commit: MINILM_COMMIT,
+        file: "onnx/model.onnx",
+        sha256: "6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452",
+    },
+    Pin {
+        repo: MINILM,
+        commit: MINILM_COMMIT,
+        file: "model.safetensors",
+        sha256: "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db",
+    },
+    Pin {
+        repo: MINILM,
+        commit: MINILM_COMMIT,
+        file: "config.json",
+        sha256: "953f9c0d463486b10a6871cc2fd59f223b2c70184f49815e7efbcab5d8908b41",
+    },
+    Pin {
+        repo: MINILM,
+        commit: MINILM_COMMIT,
+        file: "tokenizer.json",
+        sha256: "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037",
+    },
+];
+
+/// The Hub revision to download: the pinned commit of a known model, else `main`.
+fn pinned_revision(repo: &str) -> &'static str {
+    PINS.iter()
+        .find(|p| p.repo == repo)
+        .map_or("main", |p| p.commit)
+}
+
+/// Checks each pinned file of the cached commit. A file with a wrong hash is
+/// removed, so that the next start downloads it again.
+fn check_pins(pins: &[Pin], repo: &str, dir: &Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let Ok(commit) = std::fs::read_to_string(dir.join("refs/main")) else {
+        return Ok(());
+    };
+    let snapshot = dir.join("snapshots").join(commit.trim());
+    for pin in pins
+        .iter()
+        .filter(|p| p.repo == repo && p.commit == commit.trim())
+    {
+        let path = snapshot.join(pin.file);
+        let Ok(mut file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 1 << 16];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        let got: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if got != pin.sha256 {
+            let _ = std::fs::remove_file(&path);
+            return Err(EmbedError::Download(format!(
+                "{repo}: {} has sha256 {got}, expected {}; the file is removed",
+                pin.file, pin.sha256
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn default_hub_cache() -> PathBuf {
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     if let Some(dir) = var("HF_HUB_CACHE") {
@@ -84,6 +174,7 @@ async fn resolve_with(hub: &Hub, repo: &str, cache: &Path) -> Result<ModelFiles>
         )));
     }
     hub.download(repo, &dir).await?;
+    check_pins(PINS, repo, &dir)?;
     cached(&dir)
         .ok_or_else(|| EmbedError::Download(format!("{repo}: files missing after download")))
 }
@@ -152,7 +243,10 @@ impl Hub {
             }
         }
         let info = self
-            .get(&format!("api/models/{repo}/revision/main"))
+            .get(&format!(
+                "api/models/{repo}/revision/{}",
+                pinned_revision(repo)
+            ))
             .await?
             .bytes()
             .await
@@ -279,6 +373,55 @@ pub(crate) fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_model_has_a_pinned_revision() {
+        assert_eq!(
+            pinned_revision("sentence-transformers/all-MiniLM-L6-v2"),
+            "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
+        );
+        assert_eq!(pinned_revision("org/model"), "main");
+        for pin in PINS {
+            assert_eq!(pin.commit, pinned_revision(pin.repo));
+            assert!(pin.sha256.len() == 64 && pin.sha256.chars().all(|c| c.is_ascii_hexdigit()));
+        }
+    }
+
+    #[test]
+    fn check_pins_removes_a_file_with_a_wrong_hash() {
+        let cache = std::env::temp_dir().join(format!("memories-embed-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let dir = cache.join("models--org--model");
+        let snap = dir.join("snapshots/abc123");
+        std::fs::create_dir_all(&snap).unwrap();
+        std::fs::create_dir_all(dir.join("refs")).unwrap();
+        std::fs::write(dir.join("refs/main"), "abc123").unwrap();
+        std::fs::write(snap.join("good.json"), b"good").unwrap();
+        std::fs::write(snap.join("bad.json"), b"changed").unwrap();
+        let pin = |file, sha256| Pin {
+            repo: "org/model",
+            commit: "abc123",
+            file,
+            sha256,
+        };
+        // sha256 of "good".
+        let good = "770e607624d689265ca6c44884d0807d9b054d23c473c106c72be9de08b7376c";
+        let pins = [pin("good.json", good), pin("absent.json", good)];
+        check_pins(&pins, "org/model", &dir).unwrap();
+        check_pins(&pins, "other/model", &dir).unwrap();
+
+        let pins = [pin("good.json", good), pin("bad.json", good)];
+        let err = check_pins(&pins, "org/model", &dir)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("bad.json") && err.contains("sha256"), "{err}");
+        assert!(
+            !snap.join("bad.json").exists(),
+            "the next start downloads it again"
+        );
+        assert!(snap.join("good.json").exists());
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
 
     #[test]
     fn repo_id_maps_the_short_name_only() {

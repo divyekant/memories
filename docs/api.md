@@ -1,8 +1,114 @@
 # Memories API Reference
 
-Full REST API reference for the Memories service. Interactive Swagger UI is available at `http://localhost:8900/docs` when the service is running.
+Full REST API reference for the Memories service. The v6 server has no Swagger page at `/docs`. The OpenAPI file is at `http://localhost:8900/openapi.json`. Open it in an OpenAPI viewer.
 
 All endpoints accept/return JSON. Optional auth via `X-API-Key` header (enabled when `API_KEY` env var is set).
+
+---
+
+## Route index
+
+The v6 server serves 97 routes: the 95 routes of the Python server v5.19.0, and 2 new routes (`GET /metrics/prometheus` and `GET /metrics/history`). The sections after this index describe the most used routes in detail. Each route in this table needs `X-API-Key` when `API_KEY` is set, except the routes in the "Public" group.
+
+| Group | Method and path | Purpose |
+|---|---|---|
+| Public | `GET /health` | Status and version. With the env key, also the counts and the extract queue. |
+| Public | `GET /health/ready` | Compares the Qdrant count with the catalog count. 503 on a mismatch. |
+| Public | `GET /openapi.json` | The OpenAPI file. |
+| Public | `GET /ui` | The web UI page. |
+| Public | `GET /ui/static/{*path}` | The web UI files. |
+| Keys | `GET /api/keys/me` | The role, the prefixes and the type of the calling key. |
+| Keys | `POST /api/keys` | Make a managed key (admin). |
+| Keys | `GET /api/keys` | List the managed keys (admin). |
+| Keys | `PATCH /api/keys/{key_id}` | Change the name, the role or the prefixes of a key (admin). |
+| Keys | `DELETE /api/keys/{key_id}` | Revoke a key (admin). |
+| Audit | `GET /audit` | Read the audit log. Query: `limit`, `offset`, `action`, `key_id`, `resource_id` (admin). |
+| Audit | `POST /audit/purge` | Delete old audit rows (admin). |
+| Promotions | `GET /promotions` | List the project promotion candidates. |
+| Promotions | `GET /promotions/{candidate_id}` | Get one candidate. |
+| Promotions | `POST /promotions/{candidate_id}/approve` | Approve a candidate. |
+| Promotions | `POST /promotions/{candidate_id}/reject` | Reject a candidate. |
+| Read | `GET /memory/{memory_id}` | Get one memory. |
+| Read | `POST /memory/get-batch` | Get memories by ID. |
+| Read | `GET /memories` | List memories (pages). |
+| Read | `GET /memories/count` | Count memories. |
+| Read | `GET /folders` | List the source folders with counts. |
+| Read | `GET /stats` | Index statistics. |
+| Read | `GET /memory/{memory_id}/links` | List the links of a memory. |
+| Read | `GET /memory/conflicts` | List the memories that conflict. |
+| Write | `POST /memory/add` | Add a memory. |
+| Write | `POST /memory/add-batch` | Add memories. |
+| Write | `POST /memory/upsert` | Add or update a memory by key. |
+| Write | `POST /memory/upsert-batch` | Upsert memories. |
+| Write | `PATCH /memory/{memory_id}` | Change the text, the source or the metadata of a memory. |
+| Write | `DELETE /memory/{memory_id}` | Delete a memory. |
+| Write | `POST /memory/delete-batch` | Delete memories by ID. |
+| Write | `POST /memory/delete-by-source` | Delete the memories whose source contains a pattern. |
+| Write | `POST /memory/delete-by-prefix` | Delete the memories below a source prefix. |
+| Write | `DELETE /memories` | Delete the memories below `?source=`. |
+| Write | `POST /memory/supersede` | Replace a memory with a new text. |
+| Write | `POST /memory/{memory_id}/supersede` | Replace a memory with a new text (ID in the path). |
+| Write | `POST /memory/merge` | Merge memories into one. |
+| Write | `POST /memory/archive-batch` | Archive memories by ID. |
+| Write | `POST /memory/{memory_id}/link` | Add a link. |
+| Write | `DELETE /memory/{memory_id}/link/{target_id}` | Remove a link. |
+| Write | `POST /folders/rename` | Move a source folder to a new name (admin). |
+| Write | `POST /memory/conflicts/resolve` | Resolve conflicts. |
+| Write | `POST /memory/deduplicate` | Find or remove duplicates (admin). |
+| Write | `POST /memory/missed` | Record a memory that recall missed. |
+| Search | `POST /search` | Hybrid search. |
+| Search | `POST /search/batch` | Run more than one search. |
+| Search | `POST /search/explain` | Search with the score parts of each result. |
+| Search | `POST /search/evidence` | Search, with an evidence packet. |
+| Search | `POST /memory/is-novel` | Check if a text is new. |
+| Search | `POST /search/feedback` | Record feedback on a search result. |
+| Search | `GET /search/feedback/history` | List the feedback. |
+| Search | `DELETE /search/feedback/{feedback_id}` | Retract feedback. |
+| Extraction | `POST /memory/extract` | Queue an extraction job. |
+| Extraction | `GET /memory/extract/{job_id}` | Get a job. |
+| Extraction | `POST /memory/extract/commit` | Store the facts of a client-side extraction. |
+| Extraction | `GET /extract/status` | The extract provider and the queue. |
+| Extraction | `GET /extraction/profiles` | List the extraction profiles. |
+| Extraction | `GET /extraction/profiles/{*prefix}` | Get the profile of a prefix. |
+| Extraction | `PUT /extraction/profiles/{*prefix}` | Set the profile of a prefix. |
+| Extraction | `DELETE /extraction/profiles/{*prefix}` | Remove the profile of a prefix. |
+| Maintenance | `POST /maintenance/consolidate` | Merge clusters with the LLM. `?dry_run=` (default `true`). Needs an extract provider (admin). |
+| Maintenance | `POST /maintenance/prune` | Prune stale memories. `?dry_run=` (default `true`) (admin). |
+| Maintenance | `POST /maintenance/enforce-policies` | Apply the retention policies (admin). |
+| Maintenance | `POST /maintenance/compact` | Find clusters of similar memories (admin). |
+| Maintenance | `POST /maintenance/reembed` | Re-embed every memory (admin). |
+| Maintenance | `POST /maintenance/embedder/reload` | Reload the embedder (admin). |
+| Maintenance | `POST /index/build` | Build the index from files (admin). |
+| Backups | `GET /backups` | List the backups (admin). |
+| Backups | `POST /backup` | Make a backup. `?prefix=` (default `manual`) (admin). |
+| Backups | `POST /restore` | Restore a backup (admin). |
+| Backups | `GET /snapshots` | List the snapshots (admin). |
+| Backups | `POST /snapshots` | Make a snapshot (admin). |
+| Backups | `POST /snapshots/{name}/restore` | Restore a snapshot (admin). |
+| Backups | `GET /export` | Export memories as NDJSON. |
+| Backups | `POST /import` | Import NDJSON. |
+| Cloud Sync | `GET /sync/status` | Always `enabled: false`. The v6 server has no Cloud Sync. |
+| Cloud Sync | `POST /sync/upload` | Always 400 "Cloud sync not configured". |
+| Cloud Sync | `POST /sync/download` | Always 400 "Cloud sync not configured". |
+| Cloud Sync | `GET /sync/snapshots` | Always 400 "Cloud sync not configured". |
+| Cloud Sync | `POST /sync/restore/{backup_name}` | Always 400 "Cloud sync not configured". |
+| Events | `GET /events/stream` | Server-sent events. |
+| Events | `GET /events/recent` | The recent events. |
+| Events | `POST /webhooks` | Add a webhook. |
+| Events | `GET /webhooks` | List the webhooks. |
+| Events | `DELETE /webhooks/{webhook_id}` | Remove a webhook. |
+| Usage and metrics | `GET /usage` | Usage counts. `?period=` (default `7d`). |
+| Usage and metrics | `GET /metrics` | Request metrics as JSON. |
+| Usage and metrics | `GET /metrics/prometheus` | The same metrics in the Prometheus text format (new in v6). |
+| Usage and metrics | `GET /metrics/history?hours=24` | Stored metric samples (new in v6, admin). |
+| Usage and metrics | `GET /metrics/search-quality` | Search quality. |
+| Usage and metrics | `GET /metrics/extraction-quality` | Extraction quality. |
+| Usage and metrics | `GET /metrics/quality-summary` | Quality summary. |
+| Usage and metrics | `GET /metrics/failures` | Failed requests. |
+| Usage and metrics | `GET /metrics/problem-queries` | Queries with poor results. |
+| Usage and metrics | `GET /metrics/stale-memories` | Memories that search does not use. |
+| Usage and metrics | `GET /metrics/graph-search` | Graph search counts. |
+| Usage and metrics | `GET /metrics/temporal-search` | Temporal search counts. |
 
 ---
 
@@ -552,11 +658,18 @@ Re-embed all memories with the current or a new embedding model. Creates a backu
 
 ### POST /maintenance/consolidate
 
-Consolidate memory index (compact IDs, rebuild vectors).
+Merge clusters of similar memories with the LLM. The query parameter `dry_run` defaults to `true`: the server only reports the clusters. Set `dry_run=false` to merge. The route needs an extract provider. Admin only.
+
+**Response:** `{"clusters_found": 2, "dry_run": true, "results": [...]}`
 
 ### POST /maintenance/prune
 
-Prune stale or low-quality memories based on retrieval stats.
+Archive stale detail memories. A candidate is a memory that no search returned, that is older than 60 days, and that is not pinned, not archived, not a decision or a learning, and not in a `project/` source. A prune does not delete: `PATCH /memory/{id}` with `archived: false` brings a memory back.
+
+**Query params:**
+- `dry_run` (boolean, default `true`): count the candidates and change nothing
+
+One run archives at most 500 memories. The reply has `candidates`, `pruned` (the count of archived memories) and `dry_run`. Admin only.
 
 ---
 
@@ -584,27 +697,14 @@ Restore from a named backup.
 
 ---
 
-## Cloud Sync (Optional)
+## Cloud Sync (not in v6)
 
-### GET /sync/status
+The v6 server has no Cloud Sync. The five `/sync` routes stay for client compatibility:
 
-Cloud sync connection status.
+- `GET /sync/status` answers `{"enabled": false, "message": "Cloud sync not configured"}`.
+- `POST /sync/upload`, `POST /sync/download`, `GET /sync/snapshots` and `POST /sync/restore/{backup_name}` answer HTTP 400 `{"detail": "Cloud sync not configured"}`.
 
-### POST /sync/upload
-
-Upload current state to cloud storage.
-
-### POST /sync/download
-
-Download state from cloud storage.
-
-### GET /sync/snapshots
-
-List available cloud snapshots.
-
-### POST /sync/restore/{backup_name}
-
-Restore from a specific cloud backup.
+All five routes are admin only.
 
 ---
 

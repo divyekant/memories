@@ -111,6 +111,48 @@ fn id_or_empty(v: &Value) -> Option<String> {
 
 // ---- Body models ---------------------------------------------------------------
 
+/// The record fields that only the server writes. A public add, upsert or
+/// supersede with a key that is not admin refuses them in `metadata`. An
+/// admin key can set them, as with PATCH and `/import`; import and restore
+/// keep them. `origin_client` stays a caller field: the engine normalizes it.
+const SERVER_FIELDS: [&str; 14] = [
+    "archived",
+    "pinned",
+    "superseded_by",
+    "supersedes",
+    "previous_text",
+    "entity_key",
+    "is_latest",
+    "conflicts_with",
+    "links",
+    "last_reinforced_at",
+    "author",
+    "contributors",
+    "source_memory_ids",
+    "promotion",
+];
+
+/// The 422 reply for a server field in caller metadata (Python dropped some
+/// of them and stored the others).
+pub(crate) fn refuse_server_fields(
+    auth: &AuthContext,
+    meta: Option<&Map<String, Value>>,
+) -> Result<(), Response> {
+    let Some(meta) = meta.filter(|_| auth.role != "admin") else {
+        return Ok(());
+    };
+    match meta
+        .keys()
+        .find(|k| SERVER_FIELDS.contains(&k.as_str()) || k.starts_with("_policy_"))
+    {
+        Some(k) => Err(err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("metadata field is set by the server: {k}"),
+        )),
+        None => Ok(()),
+    }
+}
+
 const ON_DUPLICATE: &str = "^(add|skip|supersede)$";
 
 struct AddBody {
@@ -204,6 +246,7 @@ pub async fn add(
     JsonBody(map): JsonBody,
 ) -> Result<Json<Value>, Response> {
     let b = parse(map, add_body)?;
+    refuse_server_fields(&auth, b.metadata.as_ref())?;
     require_write(&auth, &b.source)?;
     let trusted = trusted(&auth, &headers);
     let w = writer(&state)?;
@@ -285,6 +328,9 @@ pub async fn add_batch(
         Some((items?, dedupe.unwrap_or(false)))
     })?;
     for b in &items {
+        refuse_server_fields(&auth, b.metadata.as_ref())?;
+    }
+    for b in &items {
         require_write(&auth, &b.source)?;
     }
     let trusted = trusted(&auth, &headers);
@@ -318,6 +364,7 @@ pub async fn upsert(
     JsonBody(map): JsonBody,
 ) -> Result<Json<Value>, Response> {
     let entry = parse(map, upsert_body)?;
+    refuse_server_fields(&auth, entry.metadata.as_ref())?;
     require_write(&auth, &entry.source)?;
     let trusted = trusted(&auth, &headers);
     let w = writer(&state)?;
@@ -338,6 +385,9 @@ pub async fn upsert_batch(
     let entries = parse(map, |m, _, errors| {
         list_body(m, "memories", (1, 1000), upsert_body, errors)
     })?;
+    for e in &entries {
+        refuse_server_fields(&auth, e.metadata.as_ref())?;
+    }
     let trusted = trusted(&auth, &headers);
     for e in &entries {
         require_write(&auth, &e.source)?;

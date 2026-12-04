@@ -391,7 +391,7 @@ pub fn panic_reply(_: Box<dyn std::any::Any + Send + 'static>) -> Response {
 // -- 404, trailing-slash redirect, 405 ------------------------------------------
 
 /// No route has this path. If the path with or without the trailing slash has
-/// a route, Starlette redirects there with 307.
+/// a route, the reply is a 307 to that path, as in Starlette.
 pub async fn not_found(req: Request) -> Response {
     let path = req.uri().path();
     if path != "/" {
@@ -403,21 +403,14 @@ pub async fn not_found(req: Request) -> Response {
             .iter()
             .any(|(_, pattern)| path_matches(pattern, &other))
         {
-            let scheme = req
-                .extensions()
-                .get::<Client>()
-                .map_or("http", |c| c.scheme.as_str());
-            let host = req
-                .headers()
-                .get(header::HOST)
-                .and_then(|h| h.to_str().ok())
-                .unwrap_or("localhost");
             let query = req
                 .uri()
                 .query()
                 .map(|q| format!("?{q}"))
                 .unwrap_or_default();
-            let location = format!("{scheme}://{host}{other}{query}");
+            // A relative Location (Starlette sends `http://host/...`): the
+            // client keeps its scheme, so a key never goes out over http.
+            let location = format!("{other}{query}");
             return (
                 StatusCode::TEMPORARY_REDIRECT,
                 [(header::LOCATION, location)],

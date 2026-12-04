@@ -1,6 +1,8 @@
 # Cloud Sync Feature
 
-**Status:** ✅ Implemented (Phase 1)  
+> **v6:** The v6 server has no Cloud Sync. Each `/sync/*` route answers "Cloud sync not configured", and the server ignores the `CLOUD_SYNC_*` variables. This page describes the Python server v5.19.0 only. For an off-host copy on v6, use `scripts/backup.sh` or `scripts/backup-gdrive.sh`.
+
+**Status (Python server v5.19.0):** Implemented (Phase 1)  
 **Provider Support:** S3-compatible (AWS S3, Backblaze B2, MinIO, DigitalOcean Spaces, Wasabi, etc.)
 
 ---

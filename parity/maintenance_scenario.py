@@ -5,7 +5,9 @@ script sets old dates on some records and writes `extraction_profiles.json`.
 Part `maintenance` then runs each job: dry runs first, then the changes. The
 case `inv-N` lists the IDs of each record that is not pinned, so the diff of
 two captures shows each difference in the set of deleted records. The replies
-of `enforce-policies` list the archived records.
+of `enforce-policies` list the archived records. The prune is not in the
+scenario: the Rust server archives where Python deletes
+(`docs/decisions/2026-11-29-prune-archives.md`).
 """
 
 from parity import seed
@@ -28,8 +30,6 @@ def build():
         c("enforce-dry", "POST", "/maintenance/enforce-policies"),
         c("enforce", "POST", "/maintenance/enforce-policies", query="dry_run=false"),
         c("enforce-after", "POST", "/maintenance/enforce-policies", query="dry_run=true"),
-        c("prune-dry", "POST", "/maintenance/prune"),
-        c("prune", "POST", "/maintenance/prune", query="dry_run=false"),
         _inventory(1),
         c("consolidate-dry-wip", "POST", "/maintenance/consolidate", query="dry_run=true&source_prefix=wip/"),
         c("consolidate-dry", "POST", "/maintenance/consolidate"),

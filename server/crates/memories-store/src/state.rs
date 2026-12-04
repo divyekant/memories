@@ -22,6 +22,7 @@ const DOC_COUNT: &str = "doc_count";
 const KW_PASS_AVGDL: &str = "keyword_pass_avgdl";
 const KW_PASS_AT: &str = "keyword_pass_at";
 const KW_PASS_CURSOR: &str = "keyword_pass_cursor";
+const KW_PASS_TOKENIZER: &str = "keyword_pass_tokenizer";
 
 /// The state of the full pass of the keyword vectors (task P3-4).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -32,6 +33,9 @@ pub struct KeywordPass {
     pub at: Option<u64>,
     /// The next record ID of a pass that did not complete.
     pub cursor: Option<u64>,
+    /// The tokenizer version of the last completed pass. `None`: a pass of
+    /// a binary before the version (finding 15).
+    pub tokenizer: Option<u32>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -203,6 +207,9 @@ impl StateDb {
             avgdl: self.get_meta(KW_PASS_AVGDL)?.and_then(|v| v.parse().ok()),
             at: self.get_meta(KW_PASS_AT)?.and_then(|v| v.parse().ok()),
             cursor: self.get_meta(KW_PASS_CURSOR)?.and_then(|v| v.parse().ok()),
+            tokenizer: self
+                .get_meta(KW_PASS_TOKENIZER)?
+                .and_then(|v| v.parse().ok()),
         })
     }
 
@@ -212,11 +219,18 @@ impl StateDb {
     }
 
     /// Record a completed pass (or a migration that wrote all the vectors).
-    pub fn finish_keyword_pass(&self, avgdl: f64, at: u64) -> Result<(), StateError> {
+    /// `tokenizer` is the tokenizer version of the written vectors.
+    pub fn finish_keyword_pass(
+        &self,
+        avgdl: f64,
+        at: u64,
+        tokenizer: u32,
+    ) -> Result<(), StateError> {
         self.set_meta(&[
             (KW_PASS_AVGDL, &avgdl.to_string()),
             (KW_PASS_AT, &at.to_string()),
             (KW_PASS_CURSOR, ""),
+            (KW_PASS_TOKENIZER, &tokenizer.to_string()),
         ])
     }
 

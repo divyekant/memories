@@ -172,6 +172,14 @@ def _no_auto_backups(v):
     return v
 
 
+
+def _extract_end(v):
+    """Accept a failed job in place of a completed job with an error result."""
+    if isinstance(v, dict) and isinstance(v.get("data"), dict):
+        data = {k: x for k, x in v["data"].items() if k not in ("result", "error", "status", "completed_at")}
+        return {**v, "data": data}
+    return v
+
 # Known differences: (suite, step) -> (reason, accept). `accept` removes only the
 # accepted difference from the two masked outputs; the rest must still be the same,
 # and the exit code still compares. Each reason names the record that accepts it.
@@ -189,6 +197,12 @@ KNOWN = {
     ("cli", "extract-status"): (("queue_max is 10,000 on the Rust server: the jobs are on disk "
                                 "(server/crates/memories-server/src/extract.rs, ExtractConfig)."),
                                 _drop("queue_max", "queue_remaining")),
+    ("mcp", "extract"): (("with a provider failure, Python reports 0 facts at once; Rust retries the job, so "
+                          "the tool wait ends first (docs/decisions/2026-11-30-extract-failure-retry.md)."),
+                         lambda v: "<extract end>" if isinstance(v, str) and v.startswith(("Extracted ", "Extraction timed out")) else v),
+    ("cli", "extract-poll"): (("Python completes a job with a provider failure; Rust retries it, then "
+                               "marks it failed (docs/decisions/2026-11-30-extract-failure-retry.md)."),
+                              _extract_end),
     ("installer", "doctor"): (("the deployed version is 5.19.0 on Python and 6.0.0 on Rust, "
                               "and BACKEND_VERSION is 6.0.0 (G6.md, finding 1)."),
                               lambda v: re.sub(r"deployed: [^\n]*", "deployed: <version>", v)

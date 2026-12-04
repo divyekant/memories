@@ -43,14 +43,14 @@ class TestConfigShow:
 
     def test_show_with_env_vars(self, monkeypatch):
         monkeypatch.setenv("MEMORIES_URL", "http://custom:9999")
-        monkeypatch.setenv("MEMORIES_API_KEY", "my-secret-key")
+        monkeypatch.setenv("MEMORIES_API_KEY", "mem_secret_key_0123456789")
 
         result = _invoke(["config", "show"])
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["data"]["url"] == "http://custom:9999"
         assert data["data"]["_sources"]["url"] == "env"
-        assert data["data"]["api_key"] == "my-secret-key"
+        assert data["data"]["api_key"] == "mem_secr****"
         assert data["data"]["_sources"]["api_key"] == "env"
 
     def test_show_human_output(self, monkeypatch):

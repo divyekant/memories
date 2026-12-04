@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 export async function readJson(path, fallback = {}) {
@@ -8,7 +8,9 @@ export async function readJson(path, fallback = {}) {
 
 export async function writeJson(path, obj) {
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, JSON.stringify(obj, null, 2) + '\n');
+  // Settings files can hold MEMORIES_API_KEY: owner-only, also for a file that exists.
+  await writeFile(path, JSON.stringify(obj, null, 2) + '\n', { mode: 0o600 });
+  await chmod(path, 0o600);
 }
 
 export function mergeHookSettings(settings, rendered) {

@@ -1,5 +1,7 @@
 """Backup CLI commands -- create, list, restore."""
 
+from datetime import datetime, timezone
+
 import click
 
 from cli import app, pass_ctx
@@ -20,7 +22,7 @@ def backup_create(ctx, prefix):
     data = ctx.client.backup_create(prefix)
 
     def human(d):
-        path = d.get("path", d.get("backup", d.get("name", "?")))
+        path = d.get("backup_path", "?")
         click.secho(f"Backup created: {path}", fg="green")
 
     ctx.fmt.echo(data, human)
@@ -39,8 +41,10 @@ def backup_list(ctx):
             click.echo("No backups found.")
             return
         for b in backups:
-            name = b.get("name", b.get("path", "?"))
-            date = b.get("created_at", b.get("date", ""))
+            name = b.get("name", "?")
+            created = b.get("created")
+            date = (datetime.fromtimestamp(created, timezone.utc).isoformat(timespec="seconds")
+                    if isinstance(created, (int, float)) else "")
             if date:
                 click.echo(f"  {name}  ({date})")
             else:
@@ -68,7 +72,7 @@ def backup_restore(ctx, name, yes):
     data = ctx.client.backup_restore(name)
 
     def human(d):
-        restored = d.get("restored", d.get("count", "?"))
+        restored = d.get("total_memories", "?")
         click.secho(f"Restored {restored} memories from '{name}'", fg="green")
 
     ctx.fmt.echo(data, human)

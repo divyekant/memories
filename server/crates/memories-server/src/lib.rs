@@ -469,6 +469,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         .fallback(shell::not_found)
         .method_not_allowed_fallback(shell::method_not_allowed)
         .layer(CatchPanicLayer::custom(shell::panic_reply))
+        .layer(from_fn(finish_writes))
         // Python reads bodies of any size (for example `/import`).
         .layer(DefaultBodyLimit::disable())
         .layer(from_fn_with_state(state.clone(), refuse_while_migrating))
@@ -480,6 +481,27 @@ pub fn app(state: Arc<AppState>) -> Router {
             shell::client_and_access_log,
         ))
         .with_state(state)
+}
+
+/// Finding 12: each request that can write (all methods but GET) runs in its
+/// own task. A client that closes the connection drops only the wait for the
+/// reply, so the write does not stop between two steps.
+async fn finish_writes(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if request.method() == axum::http::Method::GET {
+        return next.run(request).await;
+    }
+    match tokio::spawn(next.run(request)).await {
+        Ok(response) => response,
+        // CatchPanicLayer runs inside the task, so only a cancel arrives here.
+        Err(e) => {
+            tracing::error!(error = %e, "a write task stopped");
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
 }
 
 async fn refuse_while_migrating(
@@ -521,10 +543,47 @@ async fn health(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Json<
     Json(body)
 }
 
-/// shortcut: this server has no store yet, so the counts are 0. The store
-/// task (P1-3, P1-4) gives the real counts and the 503 reply when they differ.
-async fn health_ready() -> Json<Value> {
-    Json(json!({"ready": true, "status": "ready", "qdrant_count": 0, "metadata_count": 0}))
+/// Reads of `/health/ready` before a count mismatch gives 503.
+const READY_TRIES: u32 = 3;
+const READY_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// `is_ready` of Python: the Qdrant count and the catalog count, and 503 when
+/// they differ. A write between the two reads can make them differ for a
+/// moment, so a mismatch must stay for `READY_TRIES` reads. The image health
+/// check reads `/health`, not this route. With no store (`QDRANT_URL` is
+/// empty) the two counts are 0.
+async fn health_ready(State(state): State<Arc<AppState>>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let Some(engine) = state.engine.get() else {
+        return Json(
+            json!({"ready": true, "status": "ready", "qdrant_count": 0, "metadata_count": 0}),
+        )
+        .into_response();
+    };
+    let mut detail = Value::Null;
+    for i in 0..READY_TRIES {
+        if i > 0 {
+            tokio::time::sleep(READY_PAUSE).await;
+        }
+        detail = match engine.store.count(None).await {
+            Ok(q) => {
+                let m = engine.count() as u64;
+                let ready = q == m;
+                let body = json!({"ready": ready, "status": if ready { "ready" } else { "degraded" },
+                                  "qdrant_count": q, "metadata_count": m});
+                if ready {
+                    return Json(body).into_response();
+                }
+                body
+            }
+            Err(e) => json!({"ready": false, "status": "error", "error": e.to_string()}),
+        };
+    }
+    (
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"detail": detail})),
+    )
+        .into_response()
 }
 
 async fn keys_me(Extension(auth): Extension<AuthContext>) -> Json<Value> {

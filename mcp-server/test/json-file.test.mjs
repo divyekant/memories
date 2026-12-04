@@ -124,3 +124,14 @@ test('registerMcp omits the API key when persistApiKey is false', () => {
   // The secret must not survive anywhere in the emitted config.
   assert.equal(JSON.stringify(settings).includes('secret'), false);
 });
+
+test('writeJson writes owner-only, also over an existing file', async () => {
+  const { stat, chmod } = await import('node:fs/promises');
+  const dir = await mkdtemp(join(tmpdir(), 'mem-'));
+  const p = join(dir, 'settings.json');
+  await writeJson(p, { a: 1 });
+  assert.equal((await stat(p)).mode & 0o777, 0o600);
+  await chmod(p, 0o644);
+  await writeJson(p, { a: 2 });
+  assert.equal((await stat(p)).mode & 0o777, 0o600);
+});
