@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [7.0.1] - 2026-12-21
+
+### Security (remote MCP image and npm lockfile)
+
+- The `remote-mcp` image uses Node 26.15.1. The previous version was 26.13.1. The new version includes the Node 26.15.0 security fixes.
+- `mcp-server/package-lock.json` pins `cross-spawn` 7.1.2. The previous version was 7.0.6. The new version fixes one critical and two high advisories.
+- The Rust server code does not change. Its version moves together with the other packages.
+
 ## [7.0.0] - 2026-12-04
 
 ### Upgrade from 6.0.0

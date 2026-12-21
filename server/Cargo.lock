@@ -1228,7 +1228,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "memories-embed"
-version = "7.0.0"
+version = "7.0.1"
 dependencies = [
  "reqwest",
  "serde_json",
@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "memories-engine"
-version = "7.0.0"
+version = "7.0.1"
 dependencies = [
  "memories-embed",
  "memories-store",
@@ -1256,7 +1256,7 @@ dependencies = [
 
 [[package]]
 name = "memories-extract"
-version = "7.0.0"
+version = "7.0.1"
 dependencies = [
  "axum",
  "regex",
@@ -1270,7 +1270,7 @@ dependencies = [
 
 [[package]]
 name = "memories-server"
-version = "7.0.0"
+version = "7.0.1"
 dependencies = [
  "axum",
  "clap",
@@ -1299,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "memories-store"
-version = "7.0.0"
+version = "7.0.1"
 dependencies = [
  "futures-util",
  "memories-types",
@@ -1314,7 +1314,7 @@ dependencies = [
 
 [[package]]
 name = "memories-types"
-version = "7.0.0"
+version = "7.0.1"
 dependencies = [
  "serde",
  "serde_json",
