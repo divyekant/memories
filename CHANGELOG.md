@@ -4,11 +4,13 @@
 
 ## [7.0.1] - 2026-12-21
 
-### Security (remote MCP image and npm lockfile)
+### Security (server, remote MCP image and npm lockfile)
 
 - The `remote-mcp` image uses Node 26.15.1. The previous version was 26.13.1. The new version includes the Node 26.15.0 security fixes.
 - `mcp-server/package-lock.json` pins `cross-spawn` 7.1.2. The previous version was 7.0.6. The new version fixes one critical and two high advisories.
-- The Rust server code does not change. Its version moves together with the other packages.
+- The Rust server uses `serde_json` 1.0.157. The previous version was 1.0.154. The new version fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. RUSTSEC-2026-0650 is a stack overflow when the parser reads untrusted input.
+- The Rust server uses `serde`, `serde_core` and `serde_derive` 1.0.230. The previous version, 1.0.229, was yanked.
+- The source code of the Rust server does not change.
 
 ## [7.0.0] - 2026-12-04
 
