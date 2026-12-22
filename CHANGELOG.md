@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [7.1.0] - 2026-12-22
+
 ### Added (web UI)
 
 - **Today**: what your tools learned, changed, removed and asked since yesterday. **Put it back** takes one change back. For each question, you see the memories that the tool got. For a question with no answer, **Tell them** adds the memory.
@@ -31,7 +33,7 @@
 
 ### Added (server)
 
-- A history of the changes with the old text, in `$DATA_DIR/changes.db`: `GET /changes`, `GET /changes/projects`, `POST /changes/{id}/undo` and `POST /changes/{id}/redo`. `HISTORY_DAYS` (default 30, `0` turns it off) is the time that a change stays (`docs/decisions/2026-12-22-history-and-undo.md`).
+- A history of the changes with the old text, in `$DATA_DIR/changes.db`: `GET /changes`, `GET /changes/projects`, `POST /changes/{id}/undo` and `POST /changes/{id}/redo`. `HISTORY_DAYS` (default 30, `0` turns it off) is the time that a change stays (`docs/decisions/2026-12-22-history-and-undo.md`). The compose files pass it. If you have your own compose file, add it there.
 - `GET /questions` (what each tool asked, and the memories that it got), `GET /metrics/clients` (silent tools), `GET /metrics/activity`, `GET /ratings`, `GET /sources` and `GET /maintenance/status`.
 - `GET /memories` has the parameters `ids`, `project`, `tool`, `category`, `archived`, `pinned`, `order` and `uses`. The usage routes have `hours`. `POST /search` has `source_prefixes`. `GET /memory/conflicts` has `deferred`. `POST /memory/deduplicate` has `archive`. `POST /maintenance/prune` has `sample`.
 

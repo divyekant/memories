@@ -45,6 +45,8 @@ services:
       - ANTHROPIC_WORKSPACE_ID=${ANTHROPIC_WORKSPACE_ID:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OLLAMA_URL=${OLLAMA_URL:-}
+      # Days to keep the changes and the texts of deleted memories, for the undo. 0 turns it off.
+      - HISTORY_DAYS=${HISTORY_DAYS:-30}
       - MALLOC_ARENA_MAX=2
     # This probe works on the Rust image (6.x, where python is a health check
     # shim) and on a pinned Python image (5.x).
