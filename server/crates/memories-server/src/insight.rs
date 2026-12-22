@@ -31,6 +31,7 @@ use crate::{
 
 pub fn routes(r: Router<Arc<AppState>>) -> Router<Arc<AppState>> {
     r.route("/questions", get(questions))
+        .route("/ratings", get(ratings))
         .route("/metrics/activity", get(activity))
         .route("/metrics/clients", get(clients))
         .route("/sources", get(sources))
@@ -129,6 +130,31 @@ impl Usage {
             json!({"enabled": true, "days": self.history_days(), "questions": out,
                   "total": total, "unanswered": unanswered, "limit": f.limit, "offset": f.offset}),
         )
+    }
+
+    /// The ratings of the results, the newest first.
+    fn ratings(&self, hours: i64, limit: i64) -> rusqlite::Result<Value> {
+        let c = self.conn();
+        let window = format!("WHERE ts > strftime('{TS}', 'now', ?1)");
+        let since = format!("-{hours} hours");
+        let total: i64 = c.query_row(
+            &format!("SELECT COUNT(*) FROM search_feedback {window}"),
+            [&since],
+            |r| r.get(0),
+        )?;
+        let mut st = c.prepare(&format!(
+            "SELECT id, ts, memory_id, query, signal FROM search_feedback {window} \
+             ORDER BY id DESC LIMIT ?2"
+        ))?;
+        let rows = st.query_map(params![since, limit], |r| {
+            Ok(
+                json!({"id": r.get::<_, i64>(0)?, "ts": r.get::<_, String>(1)?,
+                      "memory_id": r.get::<_, i64>(2)?, "query": r.get::<_, String>(3)?,
+                      "signal": r.get::<_, String>(4)?}),
+            )
+        })?;
+        let rows: Vec<Value> = rows.collect::<rusqlite::Result<_>>()?;
+        Ok(json!({"enabled": true, "hours": hours, "ratings": rows, "total": total}))
     }
 
     /// The numbers of the last `hours`, in `points` equal steps.
@@ -324,6 +350,22 @@ async fn questions(
     Ok(Json(out.unwrap_or_else(
         || json!({"enabled": false, "questions": [], "total": 0, "unanswered": 0}),
     )))
+}
+
+/// `GET /ratings?hours=168&limit=20` (admin): what the tools and the person
+/// said about the results of a search.
+async fn ratings(
+    State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthContext>,
+    Query(q): Q,
+) -> Reply {
+    let mut errors = Vec::new();
+    let hours = query_int(&q, "hours", 168, 1, Some(HOURS_MAX), &mut errors);
+    let limit = query_int(&q, "limit", 20, 1, Some(200), &mut errors);
+    checked(errors)?;
+    admin(&auth)?;
+    let out = read(&state, move |u| u.ratings(hours, limit)).await?;
+    Ok(Json(out.unwrap_or_else(disabled)))
 }
 
 /// `GET /metrics/activity?hours=24&points=48&session_id=` (admin).

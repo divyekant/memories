@@ -110,15 +110,10 @@ const SCAN_ROWS: usize = 64;
 /// The dot product, in lanes that the compiler can put in SIMD registers.
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     const LANES: usize = 16;
-    let (a, b) = (a.chunks_exact(LANES), b.chunks_exact(LANES));
-    let rest: f32 = a
-        .remainder()
-        .iter()
-        .zip(b.remainder())
-        .map(|(x, y)| x * y)
-        .sum();
+    let ((a, a_rest), (b, b_rest)) = (a.as_chunks::<LANES>(), b.as_chunks::<LANES>());
+    let rest: f32 = a_rest.iter().zip(b_rest).map(|(x, y)| x * y).sum();
     let mut sums = [0f32; LANES];
-    for (x, y) in a.zip(b) {
+    for (x, y) in a.iter().zip(b) {
         for i in 0..LANES {
             sums[i] += x[i] * y[i];
         }
@@ -168,7 +163,7 @@ fn near_rows(
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let threads = (cores / 2).clamp(1, members.len().div_ceil(SCAN_ROWS));
     std::thread::scope(|s| {
-        let running: Vec<_> = (0..threads).map(|_| s.spawn(&work)).collect();
+        let running: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
         running
             .into_iter()
             .flat_map(|t| t.join().expect("the scan does not panic"))

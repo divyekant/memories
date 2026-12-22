@@ -146,6 +146,23 @@ async fn the_questions_show_what_each_tool_was_told() {
     assert_eq!(r["found_by"], json!({"direct": 1}), "{r}");
     let (s, _) = t.json("GET", "/questions", &t.ro, Value::Null).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // The ratings of all memories, the newest first.
+    for signal in ["not_useful", "useful"] {
+        let body = json!({"memory_id": a, "query": query, "signal": signal});
+        let (s, r) = t.json("POST", "/search/feedback", ADMIN, body).await;
+        assert_eq!(s, StatusCode::OK, "{r}");
+    }
+    let r = t.get("/ratings?hours=1&limit=1", ADMIN).await;
+    assert_eq!((&r["enabled"], &r["total"]), (&json!(true), &json!(2)));
+    let row = &r["ratings"][0];
+    assert_eq!(
+        (&row["memory_id"], &row["query"], &row["signal"]),
+        (&json!(a), &json!(query), &json!("useful")),
+        "{r}"
+    );
+    let (s, _) = t.json("GET", "/ratings", &t.ro, Value::Null).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
     t.cleanup().await;
 }
 
