@@ -7,111 +7,33 @@
   <link rel="icon" type="image/svg+xml" href="/ui/static/favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Philosopher:wght@400;700&display=swap" rel="stylesheet">
-  <!-- Increase v here and in the imports of app.js and components.js when a file changes.
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Philosopher:wght@400&display=swap" rel="stylesheet">
+  <!-- Increase v here and in the imports of the .js files when a file changes.
        A proxy (for example Cloudflare) can keep the old .css and .js files for hours. -->
-  <link rel="stylesheet" href="/ui/static/styles.css?v=8">
+  <link rel="stylesheet" href="/ui/static/styles.css?v=9">
   <script>
-    // Immediate theme application to prevent flash of wrong theme
-    (function() {
+    // The theme before the first paint. Without a choice, the page follows the device.
+    (function () {
       var saved = localStorage.getItem("memories-theme");
-      if (saved === "dark") {
-        document.documentElement.setAttribute("data-theme", "dark");
-      } else if (saved === "light") {
-        document.documentElement.setAttribute("data-theme", "light");
-      } else {
-        // System preference
-        var prefersLight = window.matchMedia("(prefers-color-scheme: light)").matches;
-        document.documentElement.setAttribute("data-theme", prefersLight ? "light" : "dark");
-      }
+      if (saved === "dark" || saved === "light") document.documentElement.dataset.theme = saved;
     })();
   </script>
 </head>
 <body>
-  <a class="skip-link" href="#content">Skip to content</a>
-  <div id="app" class="app-layout">
-
-    <!-- Sidebar -->
-    <aside class="sidebar" id="sidebar">
-      <a class="sidebar-logo" href="#/dashboard">
-        <img src="/ui/static/favicon.svg" alt="" width="28" height="28">
-        <span>Memories</span>
-      </a>
-
-      <nav class="sidebar-nav" aria-label="Main">
-        <a href="#/dashboard" class="nav-item" data-page="dashboard">
-          <span class="nav-icon" data-icon="dashboard"></span>
-          <span class="nav-label">Dashboard</span>
-        </a>
-        <a href="#/memories" class="nav-item" data-page="memories">
-          <span class="nav-icon" data-icon="memories"></span>
-          <span class="nav-label">Memories</span>
-        </a>
-        <a href="#/extractions" class="nav-item" data-page="extractions">
-          <span class="nav-icon" data-icon="extractions"></span>
-          <span class="nav-label">Extractions</span>
-        </a>
-        <a href="#/health" class="nav-item nav-item--group" data-page="health">
-          <span class="nav-icon" data-icon="health"></span>
-          <span class="nav-label">Health</span>
-        </a>
-        <a href="#/performance" class="nav-item" data-page="performance">
-          <span class="nav-icon" data-icon="performance"></span>
-          <span class="nav-label">Performance</span>
-        </a>
-        <a href="#/keys" class="nav-item nav-item--group" data-page="keys">
-          <span class="nav-icon" data-icon="key"></span>
-          <span class="nav-label">API keys</span>
-        </a>
-        <a href="#/settings" class="nav-item" data-page="settings">
-          <span class="nav-icon" data-icon="settings"></span>
-          <span class="nav-label">Settings</span>
-        </a>
-      </nav>
-
-      <div class="sidebar-footer">
-        <div class="theme-switcher" role="group" aria-label="Color theme">
-          <button class="theme-btn" data-theme-choice="system" title="Follow the system theme" aria-label="Follow the system theme"><span data-icon="system"></span></button>
-          <button class="theme-btn" data-theme-choice="dark" title="Dark theme" aria-label="Dark theme"><span data-icon="moon"></span></button>
-          <button class="theme-btn" data-theme-choice="light" title="Light theme" aria-label="Light theme"><span data-icon="sun"></span></button>
-        </div>
-        <div id="sidebarVersion" class="sidebar-version"></div>
-      </div>
-    </aside>
-
-    <!-- Sidebar overlay (mobile) -->
-    <div id="sidebarOverlay" class="sidebar-overlay"></div>
-
-    <!-- Main area -->
-    <div class="main-area">
-
-      <!-- Topbar -->
-      <header class="topbar">
-        <button id="menuBtn" class="menu-btn" aria-label="Menu" aria-controls="sidebar"><span data-icon="menu"></span></button>
-        <h1 id="pageTitle" class="topbar-title">Dashboard</h1>
-        <div id="pageActions" class="topbar-page-actions"></div>
-        <label class="topbar-search-wrap">
-          <span data-icon="search"></span>
-          <input id="globalSearch" type="search" class="topbar-search" placeholder="Search memories" aria-label="Search memories">
-          <kbd>/</kbd>
-        </label>
-        <a id="apiKeyStatus" class="topbar-key-status" href="#/keys">No key</a>
-      </header>
-
-      <!-- Content -->
-      <main id="content" class="content-area" tabindex="-1"></main>
-
+  <button type="button" class="skip" data-do="skip">Skip to the content</button>
+  <header class="wrap">
+    <a class="logo" href="#today" aria-label="Memories, today"><svg width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M13 7.5L6.5 14M13 7.5l6.5 6.5M6.5 15l6.5 5M19.5 15L13 20"/><g fill="currentColor" stroke="none"><circle cx="13" cy="6" r="3.2"/><circle cx="5.6" cy="14.6" r="2.7"/><circle cx="20.4" cy="14.6" r="2.7"/><circle cx="13" cy="21" r="2.1"/></g></svg></a>
+    <nav aria-label="Main" id="nav"></nav>
+    <div class="tools">
+      <a class="stat" id="stat" href="#monitor"></a>
+      <button type="button" class="icon" id="add" data-do="add" aria-label="Add memories" title="Add memories" hidden><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M9 3.5v11M3.5 9h11"/></svg></button>
+      <a class="icon" id="gear" href="#settings" aria-label="Settings" title="Settings"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 5.5h6M13.5 5.5h2M2.5 12.5h2M9.5 12.5h6"/><circle cx="11" cy="5.5" r="2.1"/><circle cx="7" cy="12.5" r="2.1"/></svg></a>
     </div>
-  </div>
-
-  <!-- Modal overlay -->
-  <div id="modalOverlay" class="modal-overlay" hidden>
-    <div id="modalContent" class="modal-content" role="dialog" aria-modal="true" tabindex="-1"></div>
-  </div>
-
-  <!-- Toast container -->
-  <div id="toastContainer" class="toast-container" role="status" aria-live="polite"></div>
-
-  <script src="/ui/static/app.js?v=8" type="module"></script>
+  </header>
+  <main class="wrap" id="main" tabindex="-1"></main>
+  <dialog id="sheet" aria-label="Details"><div id="panel"></div></dialog>
+  <div class="toast" id="toast" role="status" hidden></div>
+  <noscript><p class="wrap">This page needs JavaScript.</p></noscript>
+  <script src="/ui/static/app.js?v=9" type="module"></script>
 </body>
 </html>

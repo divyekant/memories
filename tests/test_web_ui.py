@@ -11,6 +11,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+ROOT = Path(__file__).resolve().parent.parent
+WEBUI = ROOT / "webui"
+UI_MODULES = sorted(p.name for p in WEBUI.glob("*.js"))
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+
 
 @pytest.fixture
 def client():
@@ -28,397 +34,237 @@ def client():
         yield TestClient(app_module.app)
 
 
+def _source(*names):
+    return "\n".join((WEBUI / name).read_text() for name in names or UI_MODULES)
+
+
+def _node(tmp_path, code):
+    """Runs `code` with the UI modules in the same folder, and reads its JSON."""
+    for name in UI_MODULES:
+        # Node ignores ?v=, and .mjs needs no package.json.
+        (tmp_path / name).write_text((WEBUI / name).read_text())
+    (tmp_path / "package.json").write_text('{"type": "module"}')
+    (tmp_path / "check.js").write_text(code)
+    out = subprocess.run(
+        ["node", "check.js"], cwd=tmp_path, capture_output=True, text=True, timeout=30
+    )
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+# -- The server gives the files ---------------------------------------------
+
+
 def test_ui_page_is_served_without_api_key_header(client):
     response = client.get("/ui")
     assert response.status_code == 200
     assert "<title>Memories</title>" in response.text
-    assert "Dashboard" in response.text
+    assert 'id="main"' in response.text
 
 
-def test_ui_static_assets_are_served(client):
-    css_response = client.get("/ui/static/styles.css")
-    js_response = client.get("/ui/static/app.js")
-
-    assert css_response.status_code == 200
-    assert "--color-primary" in css_response.text
-
-    assert js_response.status_code == 200
-    assert "loadMemories" in js_response.text
-    assert "syncKeyStatus" in js_response.text
-    assert "addEventListener(\"keydown\"" in js_response.text
-
-
-def test_styles_contain_confidence_and_health_classes(client):
-    css_response = client.get("/ui/static/styles.css")
-    assert css_response.status_code == 200
-    assert ".confidence-bar" in css_response.text
-    assert ".feedback-btn" in css_response.text
-    assert ".score-tooltip" in css_response.text
-    assert ".conflict-card" in css_response.text
-    assert ".figures" in css_response.text
-
-
-def test_health_nav_item_exists(client):
-    response = client.get("/ui")
+@pytest.mark.parametrize("name", [*UI_MODULES, "styles.css", "favicon.svg"])
+def test_ui_static_assets_are_served(client, name):
+    response = client.get(f"/ui/static/{name}")
     assert response.status_code == 200
-    assert 'data-page="health"' in response.text
-    assert "Health" in response.text
+    assert response.text == (WEBUI / name).read_text()
 
 
-def test_app_js_has_health_page_title(client):
-    js_response = client.get("/ui/static/app.js")
-    assert js_response.status_code == 200
-    assert "health:" in js_response.text
+def test_modules_load_with_one_version(client):
+    """A proxy can keep an old file. Each import has the same ?v= as the page."""
+    versions = set(re.findall(r"/ui/static/[\w.]+\?v=(\d+)", client.get("/ui").text))
+    imports = re.findall(r'from "\./([\w.]+)(?:\?v=(\d+))?"', _source())
+    assert {name for name, _ in imports} <= set(UI_MODULES)
+    versions |= {version for _, version in imports}
+    assert len(versions) == 1 and "" not in versions
 
 
-def test_dashboard_usage_supports_session_filter_and_keeps_unknown_sources_visible(client):
-    js = client.get("/ui/static/app.js").text
-    assert 'placeholder: "Session ID (optional)"' in js
-    assert 'searchParams.set("session_id", sessionId)' in js
-    assert '.filter(([s]) => s !== "(unknown)")' not in js
-    assert "Top clients" in js
-    assert "Invocation" in js
+# -- Each option of the UI (docs/decisions/2026-12-22-web-ui-pages.md) -------
 
 
-def test_app_js_has_confidence_and_link_helpers(client):
-    js_response = client.get("/ui/static/app.js")
-    text = js_response.text
-    assert "confidenceColor" in text
-    assert "confidenceBar" in text
-    assert "linkTypeColor" in text
+@pytest.mark.parametrize("name, text", [
+    ("today", "Since yesterday"), ("memories", "Search"), ("monitor", "The server works"),
+    ("maintain", "Nothing needs you now"), ("settings", "Access keys"),
+])
+def test_each_page_registers(name, text):
+    source = _source(f"{name}.js")
+    assert f'register("{name}"' in source
+    assert text in source
+
 
+@pytest.mark.parametrize("old", ["dashboard", "extractions", "performance", "health", "keys"])
+def test_an_address_of_the_old_ui_opens_a_page(old):
+    assert re.search(rf"\b{old}\b", _source("frame.js"))
 
-def test_app_js_has_detail_panel_enhancements(client):
-    js_response = client.get("/ui/static/app.js")
-    text = js_response.text
-    assert "confidenceBar" in text
-    assert "loadLinks" in text
-    assert "conflict-badge" in text
-    assert "/links" in text
-
-
-def test_app_js_has_search_feedback_and_explain(client):
-    js_response = client.get("/ui/static/app.js")
-    text = js_response.text
-    assert "feedback-btn" in text
-    assert "/search/feedback" in text
-    assert "/search/explain" in text
-    assert "score-tooltip" in text
-
-
-def test_app_js_has_health_page_renderer(client):
-    js_response = client.get("/ui/static/app.js")
-    text = js_response.text
-    assert 'registerPage("health"' in text
-    assert "/memory/conflicts" in text
-    assert "/metrics/extraction-quality" in text or "extraction-quality" in text
-    assert "/metrics/search-quality" in text or "search-quality" in text
-    assert "Failed extractions" in text
-
-
-def test_app_js_extractions_page_has_quality_badge(client):
-    js_response = client.get("/ui/static/app.js")
-    text = js_response.text
-    assert "/metrics/extraction-quality" in text
-    assert "Quality:" in text
-
-
-# -- Behavioral coverage for v3 features ------------------------------------
-
-
-def test_conflict_resolution_clears_metadata(client):
-    """Keep A/B must PATCH surviving memory to clear conflicts_with after delete."""
-    js = client.get("/ui/static/app.js").text
-    # Both Keep A and Keep B paths should patch metadata_patch with conflicts_with: null
-    assert js.count("metadata_patch") >= 3  # Keep A, Keep B, and Dismiss all clear it
-
-
-def test_failures_figure_shows_admin_fallback(client):
-    """Without an admin key, 'Failed extractions' says so and does not show 0."""
-    js = client.get("/ui/static/app.js").text
-    page = js[js.index('registerPage("health"'):]
-    assert page.count('figure("Failed extractions"') == 2  # with totals, and without
-    assert 'figure("Failed extractions", none(), "admin key needed")' in page
-
-
-def test_links_include_incoming(client):
-    """Linked memories should request include_incoming=true."""
-    js = client.get("/ui/static/app.js").text
-    assert "include_incoming=true" in js
-
-
-def test_show_toast_accepts_action_param(client):
-    """showToast should accept optional action object for undo buttons."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "action" in js[js.index("function showToast"):js.index("function showToast") + 300]
-
-
-def test_create_memory_button_exists(client):
-    """Memories page JS should contain create memory button and modal."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "showCreateMemoryModal" in js or "createMemoryModal" in js
-    assert "+ Create" in js or "Create" in js
-
-
-def test_create_memory_styles(client):
-    """CSS should include create button and empty state styles."""
-    resp = client.get("/ui/static/styles.css")
-    css = resp.text
-    assert ".btn-primary" in css
-    assert ".empty-state" in css
-
-
-def test_components_js_exports(client):
-    """components.js should export all 7 reusable component functions."""
-    resp = client.get("/ui/static/components.js")
-    assert resp.status_code == 200
-    js = resp.text
-    for fn in [
-        "editableField", "actionBadge", "approvalToggle",
-        "bulkSelectMode", "memoryCard", "timelineEvent", "comparisonPanel",
-    ]:
-        assert f"export function {fn}" in js, f"Missing export: {fn}"
-
-
-def test_inline_edit_in_detail_panel(client):
-    """Detail panel should support inline editing via editableField."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "editableField" in js
-    assert "PATCH" in js
-
-
-def test_pin_archive_controls(client):
-    """Detail panel should have pin toggle and archive button."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "pinned" in js
-    assert "archived" in js
-
-
-def test_enhanced_link_modal_search_results(client):
-    """Link modal search results should show source, text preview, and confidence bar."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    # Search results in link modal should include confidence bar
-    fn_start = js.index("function showAddLinkModal")
-    modal_section = js[fn_start:fn_start + 2500]
-    assert "confidenceBar" in modal_section
-
-
-def test_bidirectional_link_display(client):
-    """Linked memories should show direction indicators for outgoing vs incoming links."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    fn_start = js.index("function loadLinks")
-    links_section = js[fn_start:fn_start + 4500]
-    # Should display direction indicators
-    assert "outgoing" in links_section
-    assert "incoming" in links_section
-    # Should group links and render with direction arrows
-    assert "renderLinkGroup" in links_section
-    assert "Outgoing" in links_section
-    assert "Incoming" in links_section
-
-
-def test_bulk_select_mode(client):
-    """Memories page should support bulk select with action bar."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "bulkSelectMode" in js
-    assert "archive-batch" in js
-    assert "delete-batch" in js
-
-
-def test_bulk_select_toggle_button(client):
-    """Memories page should have a Select toggle button in the toolbar."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    # Should have a bulk select toggle in the filter bar
-    assert "bulkMode" in js or "bulk-select-toggle" in js
-    # Should handle toggling between browse and select modes
-    assert "deselectAll" in js
-
-
-def test_bulk_retag_and_resource(client):
-    """Bulk actions should include retag (category) and re-source operations."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "Retag" in js or "retag" in js
-    assert "Re-source" in js or "resource" in js
-    # Should use PATCH for individual updates
-    assert "metadata_patch" in js
-
-
-def test_bulk_action_styles(client):
-    """CSS should include bulk action bar styles."""
-    resp = client.get("/ui/static/styles.css")
-    css = resp.text
-    assert ".bulk-action-bar" in css
-
-
-def test_merge_modal(client):
-    """Merge modal should use comparisonPanel and call POST /memory/merge."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "comparisonPanel" in js
-    assert "/memory/merge" in js
-
-
-def test_extraction_trigger_modal(client):
-    """Extract button should open modal with dry-run flow."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "showExtractionModal" in js or "extractionModal" in js
-    assert "actionBadge" in js
-    assert "approvalToggle" in js
-    assert "/memory/extract/commit" in js
-
-
-def test_extraction_result_styles(client):
-    """CSS should include extraction result list styles."""
-    resp = client.get("/ui/static/styles.css")
-    css = resp.text
-    assert ".extract-fact" in css or ".extraction-fact" in css
-
-
-def test_lifecycle_tabbed_panel(client):
-    """Detail panel should have tabbed layout: Overview | Lifecycle | Links."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "Overview" in js
-    assert "Lifecycle" in js
-    assert "timelineEvent" in js
-
-
-def test_lifecycle_styles(client):
-    """CSS should include tab and timeline styles."""
-    resp = client.get("/ui/static/styles.css")
-    css = resp.text
-    assert ".detail-tabs" in css or ".detail-tab" in css
-    assert ".timeline-event" in css
-
-
-def test_lifecycle_origin_block(client):
-    """Lifecycle tab should display origin block with method detection."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "lifecycle-origin" in js
-    assert "Extraction" in js or "Manual" in js
-
-
-def test_lifecycle_audit_timeline(client):
-    """Lifecycle tab should fetch audit log for timeline display."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "/audit?resource_id=" in js
-    assert "memory.created" in js or "memory.updated" in js
-
-
-def test_lifecycle_tab_switching(client):
-    """Tab system should support switching between Overview, Lifecycle, Links."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "detail-tab" in js
-    assert "active" in js
-    # Should have tab content areas
-    assert "tab-content" in js or "tabContent" in js
-
-
-def test_conflict_resolution_modal(client):
-    """Health page should have conflict resolution modal with soft archive."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "showConflictModal" in js
-    assert "comparisonPanel" in js
-    # Must use PATCH with archived:true, NOT DELETE for conflict resolution
-    assert "archived" in js
-
-
-def test_conflict_resolution_options(client):
-    """Conflict modal should offer Keep A, Keep B, Merge, Defer."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "Keep A" in js
-    assert "Keep B" in js
-    assert "Merge" in js or "merge" in js
-    assert "Defer" in js or "defer" in js
-
-
-def test_conflict_resolution_no_delete(client):
-    """Conflict resolution must use soft archive (PATCH), never DELETE."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    # Find the showConflictModal function definition and ensure no DELETE in it
-    fn_start = js.index("function showConflictModal")
-    # Get a generous chunk of the function body
-    modal_section = js[fn_start:fn_start + 5000]
-    assert "DELETE" not in modal_section
-    assert "archived" in modal_section
-
-
-def test_conflict_resolve_button(client):
-    """Health page conflicts should show a Resolve button that opens modal."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "Resolve" in js
-    assert "showConflictModal" in js
-
-
-def test_feedback_section_in_lifecycle(client):
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "feedback/history" in js
-
-
-def test_conflict_defer_patches_metadata(client):
-    """Defer option should PATCH both memories with deferred: true."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    assert "deferred" in js
-
-
-def test_audit_action_colors_complete(client):
-    """All backend audit actions should have UI color mappings."""
-    resp = client.get("/ui/static/app.js")
-    js = resp.text
-    for action in ["memory.deleted", "extract", "snapshot.created", "feedback.retracted",
-                    "memory.missed", "memory.consolidated", "memory.pruned"]:
-        assert action in js, f"Missing audit action color: {action}"
-
-
-# -- Visual design rules (docs/decisions/2026-12-22-web-ui-visual-design.md) --
-
-
-UI_MODULES = ("app.js", "components.js", "utils.js", "icons.js")
-
-
-def _hex_rgb(value):
-    value = value.strip().lstrip("#")
-    if len(value) == 3:
-        value = "".join(c * 2 for c in value)
-    return tuple(int(value[i : i + 2], 16) for i in (0, 2, 4))
-
-
-def _tokens(css, selector):
-    """The custom properties of one theme block, with the values as written."""
-    block = re.search(re.escape(selector) + r"\s*\{(.*?)\n\}", css, re.DOTALL).group(1)
+
+OPTIONS = {
+    "today.js": ["/changes", "/changes/projects", "/questions", "/undo", "/redo"],
+    "memories.js": ["/memories", "/search", "archive", "pinned", "category", "order"],
+    "memory.js": [
+        "/memory/add", "/memory/merge", "/memory/extract", "/memory/extract/commit", "/memory/archive-batch",
+        "/memory/delete-batch", "/link", "/links?include_incoming=true", "/search/explain", "/search/feedback",
+        "/search/feedback/history", "/audit?resource_id=", "pinned", "archived", "metadata_patch",
+    ],
+    "monitor.js": [
+        "/usage", "/metrics/history", "/metrics/activity", "/metrics/clients", "extraction-quality",
+        "search-quality", "graph-search", "temporal-search", "/ratings",
+    ],
+    "maintain.js": [
+        "/memory/deduplicate", "/maintenance/prune", "/metrics/stale-memories", "/metrics/problem-queries",
+        "/backup", "/backups", "/restore", "/export",
+    ],
+    "settings.js": ["/api/keys", "/extract/status", "/health", "/stats"],
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("module", OPTIONS)
+def test_no_option_is_lost(module):
+    """The UI for a person has all that the pages before it had, and more."""
+    missing = [part for part in OPTIONS[module] if part not in _source(module)]
+    if module == "monitor.js":
+        missing = [part for part in missing if part.rsplit("/")[-1] not in _source(module)]
+    assert not missing
+
+
+def test_each_route_is_in_the_api_documentation():
+    """A path that the UI calls has a row in docs/api.md."""
+
+    def shape(path):
+        path = re.sub(r"\$\{[^}]*\}+|\{[^}]*\}", "{}", path.split("?")[0])
+        return path.rstrip("/")
+
+    documented = {
+        shape(m) for m in re.findall(r"(?:GET|POST|PATCH|DELETE|PUT) (/[\w/{}.-]*)", (ROOT / "docs/api.md").read_text())
+    }
+    called = {shape(m) for m in re.findall(r"[\"`](/[a-z][^\"`\s]*)[\"`]", _source())}
+    called.discard("/metrics/{}")  # the names are in OPTIONS
+    assert called and not sorted(called - documented)
+
+
+def test_a_conflict_never_deletes():
+    """The memory that loses goes to the archive, so a person can bring it back."""
+    source = _source("maintain.js")
+    assert not re.search(r"import \{[^}]*\bremove\b[^}]*\} from \"\./api", source)
+    assert "delete-batch" not in source
+
+
+def test_a_delete_of_a_person_also_removes_the_kept_text():
+    """The history keeps texts for some days. "Delete" in the UI leaves nothing."""
+    assert "purge" in _source("memory.js")
+
+
+def test_index_rebuild_is_not_offered():
+    """POST /index/build does no work in v6, and replaced the whole store in v5."""
+    assert "/index/build" not in _source()
+
+
+@pytest.mark.parametrize("name", UI_MODULES)
+def test_no_browser_dialogs(name):
+    assert not re.search(r"(?<![\w.])(?:confirm|alert|prompt)\(", _source(name))
+
+
+# -- Text of a memory is data ---------------------------------------------------
+
+
+def test_only_the_partial_redraw_writes_html():
+    """morph.js takes `Html`. No other module writes a string into the page."""
+    for name in UI_MODULES:
+        if name != "morph.js":
+            assert not re.search(r"\.(?:innerHTML|outerHTML)\s*=|insertAdjacentHTML|document\.write", _source(name)), name
+
+
+@needs_node
+def test_templates_escape_each_value(tmp_path):
+    out = _node(tmp_path, """
+        import { html, rich, attrs, raw } from "./utils.js";
+        const bad = `<img src=x onerror="a('b')">`;
+        console.log(JSON.stringify([
+          String(html`<p title="${bad}">${bad}${[bad]}${null}${false}</p>`), String(rich(`${bad} \\`<b>\\``)),
+          String(attrs({ disabled: false, checked: true, title: null, value: 0, alt: bad })), String(html`${raw("<i>")}`),
+        ]));
+    """)
+    safe = "&lt;img src=x onerror=&quot;a(&#39;b&#39;)&quot;&gt;"
+    assert out == [
+        f'<p title="{safe}">{safe}{safe}</p>',
+        f"{safe} <code>&lt;b&gt;</code>",
+        f' checked value="0" alt="{safe}"',
+        "<i>",
+    ]
+
+
+@needs_node
+def test_the_difference_of_two_texts(tmp_path):
+    out = _node(tmp_path, """
+        import { diff } from "./utils.js";
+        console.log(JSON.stringify([
+          diff("The port is 8900 now", "The port is 9000 now"), diff("Red lamp", "The kitchen door is open"), diff(null, "New"),
+        ]));
+    """)
+    assert out == [
+        [{"same": "The port is "}, {"old": "8900 ", "now": "9000 "}, {"same": "now"}],
+        [{"old": "Red lamp", "now": "The kitchen door is open"}],
+        [{"old": "", "now": "New"}],
+    ]
+
+
+@needs_node
+def test_numbers_and_sources_in_words(tmp_path):
+    out = _node(tmp_path, """
+        import { some, percent, millis, megabytes, duration, thousands } from "./utils.js";
+        import { projectOf, toolOf, toolName } from "./parts.js";
+        console.log(JSON.stringify([
+          some(1, "memory", "memories"), some(104233, "memory", "memories"), percent(1, 3), percent(1, 0), millis(8.25), millis(1840),
+          megabytes(2048), duration(7300), thousands(1234567), projectOf("claude-code/shop/web"), projectOf("notes"), toolOf("codex/api"), toolName("claude-code"),
+        ]));
+    """)
+    assert out == [
+        "1 memory", "104,233 memories", "33%", "0%", "8.3 ms", "1.8 s",
+        "2 MB", "2 hours", "1.2M", "shop/web", "notes", "codex", "Claude Code",
+    ]  # fmt: skip
+
+
+# -- Visual design rules (docs/decisions/2026-12-22-web-ui-pages.md) ----------
+
+
+def _css():
+    return (WEBUI / "styles.css").read_text()
+
+
+def _tokens():
+    block = re.search(r":root\s*\{(.*?)\n\}", _css(), re.DOTALL).group(1)
     return dict(re.findall(r"(--[\w-]+):\s*([^;]+);", block))
 
 
-def _resolve(tokens, name):
-    """RGB of a token: a hex value, var(--x), or color-mix() with white or black."""
-    value = tokens[name]
+def _arguments(text):
+    """The arguments of a CSS function, split at the commas of the first level."""
+    out, depth = [""], 0
+    for c in text:
+        depth += (c == "(") - (c == ")")
+        if c == "," and not depth:
+            out.append("")
+        else:
+            out[-1] += c
+    return [a.strip() for a in out]
+
+
+def _color(value, theme, tokens):
+    """RGB of a hex value, var(), light-dark() or color-mix(in srgb, a p%, b)."""
+    value = " ".join(value.split())
+    if value == "white":
+        return (255, 255, 255)
     if value.startswith("#"):
-        return _hex_rgb(value)
-    if var := re.fullmatch(r"var\((--[\w-]+)\)", value):
-        return _resolve(tokens, var.group(1))
-    mix = re.fullmatch(r"color-mix\(in srgb, var\((--[\w-]+)\) (\d+)%, (white|black)\)", value)
-    base, share, other = _resolve(tokens, mix.group(1)), int(mix.group(2)) / 100, mix.group(3)
-    end = 255 if other == "white" else 0
-    return tuple(c * share + end * (1 - share) for c in base)
+        return tuple(int(value[i : i + 2], 16) for i in (1, 3, 5))
+    name, inner = re.fullmatch(r"([\w-]+)\((.*)\)", value).groups()
+    if name == "var":
+        return _color(tokens[inner], theme, tokens)
+    if name == "light-dark":
+        return _color(_arguments(inner)[theme == "dark"], theme, tokens)
+    assert name == "color-mix", value
+    space, first, second = _arguments(inner)
+    assert space == "in srgb"
+    first, share = re.fullmatch(r"(.+) (\d+)%", first).groups()
+    p = int(share) / 100
+    a, b = _color(first, theme, tokens), _color(second, theme, tokens)
+    return tuple(x * p + y * (1 - p) for x, y in zip(a, b))
 
 
 def _contrast(a, b):
@@ -433,108 +279,47 @@ def _contrast(a, b):
     return (light + 0.05) / (dark + 0.05)
 
 
-@pytest.mark.parametrize("theme", ["dark", "light"])
-def test_text_colors_have_enough_contrast(client, theme):
-    css = client.get("/ui/static/styles.css").text
-    tokens = _tokens(css, ":root")
-    if theme == "light":
-        tokens |= _tokens(css, '[data-theme="light"]')
-    texts = ["--color-text", "--color-text-muted", "--color-text-faint"] + [
-        f"--color-{name}-text" for name in ("primary", "success", "warning", "error", "info")
-    ]
-    for surface in ("--color-bg", "--color-bg-elevated", "--color-bg-surface"):
-        for text in texts:
-            ratio = _contrast(_resolve(tokens, text), _resolve(tokens, surface))
-            assert ratio >= 4.5, f"{theme}: {text} on {surface} is {ratio:.2f}"
-    on_gold = _contrast(_resolve(tokens, "--color-on-primary"), _resolve(tokens, "--color-primary"))
-    assert on_gold >= 4.5
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_text_colors_have_enough_contrast(theme):
+    tokens = _tokens()
+    low = []
+    pairs = [(t, s) for t in ("--ink", "--soft", "--press", "--bad") for s in ("--paper", "--raise", "--hover", "--tint")]
+    for text, surface in [*pairs, ("--ink", "--mark"), ("--on-dark", "--dark")]:
+        ratio = _contrast(*(_color(f"var({name})", theme, tokens) for name in (text, surface)))
+        if ratio < 4.5:
+            low.append(f"{text} on {surface} is {ratio:.2f}")
+    assert not low
 
 
-def test_each_theme_has_at_most_12_colors(client):
-    css = client.get("/ui/static/styles.css").text
-    dark = _tokens(css, ":root")
-    light = dark | _tokens(css, '[data-theme="light"]')
-    for tokens in (dark, light):
-        colors = {v.lower() for k, v in tokens.items() if v.startswith("#")}
-        assert len(colors) <= 12, sorted(colors)
+def test_at_most_12_colors_and_all_in_the_tokens():
+    css = _css()
+    end = css.index("\n}", css.index(":root"))
+    assert len(set(re.findall(r"#[0-9a-f]{6}\b", css[:end]))) <= 12
+    assert not re.findall(r"#[0-9a-fA-F]{3,8}\b(?=[^{}]*;)|(?:rgb|hsl)a?\(", css[end:])
 
 
 def test_brand_fonts_load(client):
-    html = client.get("/ui").text
-    link = re.search(r"https://fonts\.googleapis\.com/css2[^\"]+", html).group(0)
-    assert "family=Inter" in link
-    assert "family=Philosopher" in link
-    assert "Philosopher" in client.get("/ui/static/styles.css").text
+    link = re.search(r"https://fonts\.googleapis\.com/css2[^\"]+", client.get("/ui").text).group(0)
+    assert re.findall(r"family=(\w+)", link) == ["Inter", "Philosopher"]
+    assert "--say: Philosopher" in _css() and "--text: Inter" in _css()
 
 
-def test_no_small_text_and_no_capital_labels(client):
-    css = client.get("/ui/static/styles.css").text
+def test_no_small_text_and_no_capital_labels():
+    css = _css()
     assert "text-transform: uppercase" not in css
-    sizes = re.findall(r"(?:font-size|--text-[\w-]+):\s*([\d.]+)(px|rem)", css)
-    assert sizes
-    for value, unit in sizes:
-        px = float(value) * (16 if unit == "rem" else 1)
-        assert px >= 12.8, f"{value}{unit} is too small"
-
-
-def test_colors_come_from_the_tokens(client):
-    css = client.get("/ui/static/styles.css").text
-    rules = css[css.index("/* -- Base") :]
-    assert not re.findall(r"#[0-9a-fA-F]{3,8}\b|rgba?\(", rules)
+    sizes = re.findall(r"font(?:-size)?:[^;]*?([\d.]+)px", css)
+    assert len(sizes) > 10
+    assert min(map(float, sizes)) >= 13
 
 
 @pytest.mark.parametrize("name", UI_MODULES)
-def test_icons_are_drawings_and_not_glyphs(client, name):
-    response = client.get(f"/ui/static/{name}")
-    assert response.status_code == 200
+def test_icons_are_drawings_and_not_glyphs(name):
     # Arrows, symbols, dingbats and emoji, as characters or as \\u escapes.
-    glyphs = re.findall(r"[\u2190-\u21ff\u2300-\u27bf\U0001f000-\U0001faff]", response.text)
-    escapes = re.findall(r"\\u(?:2[1-7][0-9a-fA-F]{2}|[dD]8[0-9a-fA-F]{2})", response.text)
+    source = _source(name)
+    glyphs = re.findall(r"[\u2190-\u21ff\u2300-\u27bf\U0001f000-\U0001faff]", source)
+    escapes = re.findall(r"\\u(?:2[1-7][0-9a-fA-F]{2}|[dD]8[0-9a-fA-F]{2})", source)
     assert not glyphs and not escapes
 
 
-def test_modules_load_with_one_version(client):
-    """A proxy can keep an old file. Each import has the same ?v= as the page."""
-    html = client.get("/ui").text
-    versions = set(re.findall(r"/ui/static/[\w.]+\?v=(\d+)", html))
-    for name in UI_MODULES:
-        source = client.get(f"/ui/static/{name}").text
-        imports = re.findall(r'from "\./([\w.]+)(?:\?v=(\d+))?"', source)
-        versions |= {version for _, version in imports}
-    assert len(versions) == 1 and "" not in versions
-
-
-def test_no_browser_dialogs(client):
-    js = client.get("/ui/static/app.js").text
-    assert not re.search(r"(?<![\w.])(?:confirm|alert|prompt)\(", js)
-
-
-def test_extraction_poll_does_not_read_the_cache(client):
-    """The first job reply is "queued". A cached copy of it would hide the result."""
-    js = client.get("/ui/static/app.js").text
-    poll = js[js.index("async function pollJob") :][:600]
-    assert poll.index("invalidateCache(") < poll.index("await api(")
-
-
-def test_index_rebuild_is_not_offered(client):
-    """POST /index/build does no work in v6, and replaced the whole store in v5."""
-    assert "/index/build" not in client.get("/ui/static/app.js").text
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
-def test_boolean_attributes(tmp_path):
-    """h() sets a true attribute as present, and leaves false and null out."""
-    utils = Path(__file__).resolve().parent.parent / "webui" / "utils.js"
-    module = tmp_path / "utils.mjs"
-    module.write_text(utils.read_text())
-    script = tmp_path / "check.mjs"
-    script.write_text(
-        """
-        globalThis.Node = class {};
-        globalThis.document = { createElement: () => ({ set: {}, setAttribute(k, v) { this.set[k] = v; } }) };
-        const { h } = await import("./utils.mjs");
-        console.log(JSON.stringify(h("button", { disabled: false, checked: true, title: null, value: 0 }).set));
-        """
-    )
-    out = subprocess.run(["node", str(script)], capture_output=True, text=True, check=True, timeout=30)
-    assert json.loads(out.stdout) == {"checked": "", "value": 0}
+def test_a_person_can_ask_for_less_motion():
+    assert "prefers-reduced-motion" in _css()
