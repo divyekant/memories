@@ -1,5 +1,6 @@
 //! Rank logic, search, writes, links and maintenance.
 
+pub mod actor;
 pub mod catalog;
 pub mod engine;
 pub mod events;

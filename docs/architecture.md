@@ -30,7 +30,12 @@ Main differences from v5:
   records into memory from Qdrant.
 - **State.** `state.db` (SQLite) holds the migration record, the extract job
   queue, the write journal and the webhooks. `keys.db`, `audit.db` and
-  `usage.db` keep the v5 schema, so a key works on both servers.
+  `usage.db` keep the v5 schema, so a key works on both servers. `usage.db`
+  also has the tables `asks` and `ask_results`: what each tool asked, and the
+  memories that it got.
+- **History.** `changes.db` (SQLite) holds each change of a memory with the text
+  before and after it, for `HISTORY_DAYS`. The undo reads it
+  (`docs/decisions/2026-12-22-history-and-undo.md`).
 - **Concurrency.** Reads take the catalog read lock. All writes go through
   one write lock. The `related_to` graph and its archive-filtered copy stay
   in memory until a write changes a link or an archive state (PRs #163 and
@@ -159,6 +164,7 @@ Client (HTTP or MCP)
 - `config.json`: model + index metadata
 - `audit.db`: append-only audit trail (when `AUDIT_LOG=true`)
 - `usage.db`: usage analytics and search quality metrics (when `USAGE_TRACKING=true`)
+- `changes.db`: the changes of the memories, with the old text, for the undo (`HISTORY_DAYS`, not on the Python server)
 
 IDs are positional and compact (0..N-1). Deletes trigger rebuild/reindex for consistency.
 
@@ -290,7 +296,7 @@ This keeps steady-state usage near baseline while allowing occasional burst capa
 ### Runtime
 
 - Docker container runs as non-root user (`memories`)
-- Web UI stores API key in `sessionStorage` (cleared on tab close) rather than `localStorage`
+- Web UI stores the API key in `localStorage` of the browser. **Remove the key from this browser** in Settings deletes it
 - Hook scripts use `jq -nc` for safe JSON construction (no shell interpolation)
 - OAuth callback server has explicit timeout (120s)
 - Credential files written with `0600` permissions, parent directories with `0700`

@@ -383,3 +383,89 @@ async fn metrics_history_off() {
     assert_eq!(v["enabled"], false);
     assert!(!cfg.data_dir.join("metrics.db").exists());
 }
+
+fn event(c: &Connection, ago: &str, op: &str, client: &str, session: &str) {
+    c.execute(
+        "INSERT INTO api_events (ts, operation, client, session_id, count)
+         VALUES (strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?1), ?2, ?3, ?4, 1)",
+        [ago, op, client, session],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn activity_gives_equal_steps_and_the_period_can_be_hours() {
+    let st = state(true, false);
+    let c = Connection::open(st.data_dir.join("usage.db")).unwrap();
+    event(&c, "-1 minutes", "search", "codex", "s1");
+    event(&c, "-1 minutes", "search_evidence", "codex", "s1");
+    event(&c, "-1 minutes", "get", "codex", "s1");
+    event(&c, "-100 minutes", "extract", "codex", "s2");
+    event(&c, "-100 minutes", "add", "codex", "s2");
+    event(&c, "-5 hours", "search", "codex", "s1");
+    c.execute_batch(
+        "INSERT INTO extraction_tokens (provider, model, stage, input_tokens, output_tokens) \
+         VALUES ('anthropic', 'claude-haiku-5-5', 'extract', 1000000, 1000000); \
+         INSERT INTO extraction_outcomes (extracted, stored, error) VALUES (3, 2, ''), (0, 0, 'x');",
+    )
+    .unwrap();
+    let (s, r) = get(&st, "/metrics/activity?hours=2&points=4", ADMIN).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["step_sec"], 1800);
+    assert_eq!(
+        r["totals"],
+        json!({"searches": 2, "conversations": 1, "by_hand": 1})
+    );
+    assert_eq!(r["series"]["searches"], json!([0, 0, 0, 2]));
+    assert_eq!(r["series"]["conversations"], json!([1, 0, 0, 0]));
+    assert_eq!(r["series"]["stored"], json!([0, 0, 0, 2]));
+    assert_eq!(r["series"]["failed"], json!([0, 0, 0, 1]));
+    assert!((r["series"]["cost_usd"][3].as_f64().unwrap() - 0.6).abs() < 1e-9);
+    let (_, r) = get(&st, "/metrics/activity?hours=2&session_id=s2", ADMIN).await;
+    assert_eq!(r["totals"]["searches"], 0);
+    let (_, r) = get(&st, "/usage?hours=2", ADMIN).await;
+    assert_eq!(r["period"], "2h");
+    assert_eq!(r["operations"]["search"]["total"], 1);
+    let (_, r) = get(&st, "/metrics/search-quality?hours=6", ADMIN).await;
+    assert_eq!(r["total_searches"], 2);
+    let (s, _) = get(&st, "/usage?hours=0", ADMIN).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, _) = get(&st, "/metrics/activity", RO).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (_, r) = get(&state(false, false), "/metrics/activity", ADMIN).await;
+    assert_eq!(r, json!({"enabled": false}));
+}
+
+#[tokio::test]
+async fn a_tool_that_stops_to_save_is_silent() {
+    let st = state(true, false);
+    let c = Connection::open(st.data_dir.join("usage.db")).unwrap();
+    // cursor saved on 3 days and then stopped. codex works on.
+    for ago in ["-6 days", "-5 days", "-4 days"] {
+        event(&c, ago, "extract", "cursor", "");
+        event(&c, ago, "extract", "codex", "");
+    }
+    // desktop saved on 2 days only: no pattern, no warning.
+    event(&c, "-6 days", "add", "desktop", "");
+    event(&c, "-5 days", "add", "desktop", "");
+    event(&c, "-1 hours", "search", "web-ui", "");
+    let silent = |r: &Value| -> Vec<String> {
+        let list = r["clients"].as_array().unwrap();
+        let it = list.iter().filter(|c| c["silent"] == true);
+        it.map(|c| c["client"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // No request after the last save: the person can be away.
+    let (s, r) = get(&st, "/metrics/clients", ADMIN).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["clients"].as_array().unwrap().len(), 3, "{r}");
+    assert!(silent(&r).is_empty(), "{r}");
+    for ago in ["-3 days", "-2 days", "-1 hours"] {
+        event(&c, ago, "extract", "codex", "");
+    }
+    let (_, r) = get(&st, "/metrics/clients?hours=24", ADMIN).await;
+    assert_eq!(silent(&r), ["cursor"], "{r}");
+    assert_eq!(r["clients"][0]["client"], "codex");
+    assert_eq!(r["clients"][0]["conversations"], 1);
+    assert_eq!(r["clients"][0]["days_saved"], 6);
+}

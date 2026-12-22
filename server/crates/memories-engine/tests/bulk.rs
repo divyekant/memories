@@ -396,7 +396,7 @@ async fn deduplicate_removes_the_later_record_of_same_source_pairs() {
             ("Bananas are yellow fruit.", "team/a"),
         ])
         .await;
-    let dry = w.deduplicate(0.9, true).await.unwrap();
+    let dry = w.deduplicate(0.9, true, false).await.unwrap();
     assert_eq!(dry["duplicate_pairs"], 1, "{dry}");
     assert_eq!(dry["would_remove"], 1);
     let pair = &dry["pairs"][0];
@@ -405,14 +405,14 @@ async fn deduplicate_removes_the_later_record_of_same_source_pairs() {
     assert!(pair["similarity"].as_f64().unwrap() >= 0.9);
     assert!(s.exists(r[1]));
 
-    let done = w.deduplicate(0.9, false).await.unwrap();
+    let done = w.deduplicate(0.9, false, false).await.unwrap();
     assert_eq!(
         done,
         json!({"duplicate_pairs": 1, "removed": 1, "remaining": 3, "dry_run": false})
     );
     assert!(!s.exists(r[1]) && s.exists(r[0]) && s.exists(r[2]));
     assert_eq!(
-        w.deduplicate(0.9, true).await.unwrap(),
+        w.deduplicate(0.9, true, false).await.unwrap(),
         json!({"duplicate_pairs": 0, "removed": 0, "dry_run": true})
     );
     let src = source_of(&w.get(r[2]).await.unwrap());
@@ -493,7 +493,7 @@ async fn deduplicate_skips_archived_records() {
         .as_i64()
         .unwrap();
     assert_eq!(
-        w.deduplicate(0.8, false).await.unwrap(),
+        w.deduplicate(0.8, false, false).await.unwrap(),
         json!({"duplicate_pairs": 0, "removed": 0, "dry_run": false})
     );
     assert!(s.exists(new) && s.exists(r[0]));

@@ -53,9 +53,21 @@ type Reply = Result<Json<Value>, Response>;
 
 const PERIODS: (&[&str], &str) = (&["today", "7d", "30d", "all"], "^(today|7d|30d|all)$");
 
+/// The largest `hours` of a route: one year.
+pub(crate) const HOURS_MAX: i64 = 8_760;
+
+/// The `period` of a route. Rust only: `hours` replaces it with the last n hours.
+fn query_period(q: &[(String, String)], errors: &mut Vec<Value>) -> String {
+    let period = query_str(q, "period", "7d", Some(PERIODS), None, errors);
+    match last(q, "hours") {
+        None => period,
+        Some(_) => format!("{}h", query_int(q, "hours", 24, 1, Some(HOURS_MAX), errors)),
+    }
+}
+
 /// A `str` query parameter with an optional `pattern` (the allowed values
 /// and the regex text) and `max_length`.
-fn query_str(
+pub(crate) fn query_str(
     q: &[(String, String)],
     name: &str,
     default: &str,
@@ -95,7 +107,7 @@ fn pattern_error(loc: Value, input: &str, pattern: &str) -> Value {
     e
 }
 
-fn checked(errors: Vec<Value>) -> Result<(), Response> {
+pub(crate) fn checked(errors: Vec<Value>) -> Result<(), Response> {
     if errors.is_empty() {
         Ok(())
     } else {
@@ -109,7 +121,7 @@ fn admin(auth: &AuthContext) -> Result<(), Response> {
 
 /// Runs a read of `usage.db` after the queued writes, off the async threads.
 /// `None` when usage tracking is off.
-async fn read<T: Send + 'static>(
+pub(crate) async fn read<T: Send + 'static>(
     state: &Arc<AppState>,
     f: impl FnOnce(&Usage) -> rusqlite::Result<T> + Send + 'static,
 ) -> Result<Option<T>, Response> {
@@ -131,7 +143,7 @@ async fn read<T: Send + 'static>(
     }
 }
 
-fn disabled() -> Value {
+pub(crate) fn disabled() -> Value {
     json!({"enabled": false})
 }
 
@@ -143,7 +155,7 @@ async fn usage(
     Query(q): Q,
 ) -> Reply {
     let mut errors = Vec::new();
-    let period = query_str(&q, "period", "7d", Some(PERIODS), None, &mut errors);
+    let period = query_period(&q, &mut errors);
     let session = query_str(&q, "session_id", "", None, Some(200), &mut errors);
     checked(errors)?;
     admin(&auth)?;
@@ -286,7 +298,7 @@ async fn search_quality(
     Query(q): Q,
 ) -> Reply {
     let mut errors = Vec::new();
-    let period = query_str(&q, "period", "7d", Some(PERIODS), None, &mut errors);
+    let period = query_period(&q, &mut errors);
     let prefix = query_str(&q, "source_prefix", "", None, Some(500), &mut errors);
     checked(errors)?;
     // No admin check: a scoped key sees the numbers of its own memories.
@@ -317,7 +329,7 @@ async fn period_route(
     f: fn(&Usage, &str) -> rusqlite::Result<Value>,
 ) -> Reply {
     let mut errors = Vec::new();
-    let period = query_str(&q, "period", "7d", Some(PERIODS), None, &mut errors);
+    let period = query_period(&q, &mut errors);
     checked(errors)?;
     admin(&auth)?;
     let out = read(&state, move |u| f(u, &period)).await?;

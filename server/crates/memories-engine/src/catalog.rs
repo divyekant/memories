@@ -13,6 +13,9 @@ use memories_types::Record;
 use crate::rank::graph::{Adjacency, build_adjacency, filter_adjacency};
 use crate::records::truthy;
 
+/// The category of a record that has none.
+pub const DEFAULT_CATEGORY: &str = "detail";
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entry {
     /// `str(meta.get("source", ""))`.
@@ -26,9 +29,16 @@ pub struct Entry {
     /// `source_memory_ids` is a list with more than one item (the exact reuse
     /// count of the `promotion` part of `GET /metrics`).
     pub multi_source: bool,
+    pub pinned: bool,
+    /// `None`: the default category, `detail`.
+    category: Option<Box<str>>,
 }
 
 impl Entry {
+    pub fn category(&self) -> &str {
+        self.category.as_deref().unwrap_or(DEFAULT_CATEGORY)
+    }
+
     pub fn of(record: &Record) -> Self {
         let source_is_str = record.source.is_some()
             || matches!(
@@ -64,6 +74,15 @@ impl Entry {
             archived,
             links,
             multi_source,
+            pinned: record
+                .pinned
+                .unwrap_or_else(|| record.extra.get("pinned").is_some_and(truthy)),
+            category: record
+                .extra
+                .get("category")
+                .and_then(serde_json::Value::as_str)
+                .filter(|c| !c.is_empty() && *c != DEFAULT_CATEGORY)
+                .map(Into::into),
         }
     }
 }

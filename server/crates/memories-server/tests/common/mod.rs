@@ -30,6 +30,7 @@ pub fn config(api_key: &str, rate_limit: i64) -> Config {
         ui_dir: "/nonexistent-ui".into(),
         metrics_history_sec: 60,
         metrics_history_days: 14,
+        history_days: 30,
     }
 }
 

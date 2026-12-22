@@ -88,6 +88,8 @@ pub const VARS: &[(&str, Use)] = &[
     ("EXTRACT_TRAINING_DATA_DIR", NotUsed),
     ("FORWARDED_ALLOW_IPS", Supported),
     // Rust only: keyword tokens lose end punctuation (finding 15, 2026-12-01).
+    // Rust only: the days that the texts of changes and questions stay (2026-12-22).
+    ("HISTORY_DAYS", Supported),
     ("KEYWORD_TRIM_PUNCTUATION", Supported),
     ("MAINTENANCE_CONFLICT_DRAIN", Supported),
     ("MAINTENANCE_CONFLICT_MAX", Supported),

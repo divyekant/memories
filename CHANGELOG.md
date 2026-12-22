@@ -2,6 +2,44 @@
 
 ## [Unreleased]
 
+### Added (web UI)
+
+- **Today**: what your tools learned, changed, removed and asked since yesterday. **Put it back** takes one change back. For each question, you see the memories that the tool got. For a question with no answer, **Tell them** adds the memory.
+- A warning for a silent tool: a tool that saved memories on most days and then stopped. **Monitor** shows how to fix it.
+- **Undo** after each change of a memory: edit, move, category, pin, archive, link, merge, conflict, duplicates and old memories. A delete has no undo, so the UI asks first.
+- **Memories** has filters for the project, the category, the tool and the state, and three orders. The address keeps them.
+- **Maintain** can archive duplicates and old memories, after it shows them. It can also make a backup and restore one.
+
+### Changed (web UI)
+
+- The web UI is new. It has 4 pages (Today, Memories, Monitor, Maintain) and Settings. All options of the previous pages stay, except **Rebuild Index**. The table in `docs/decisions/2026-12-22-web-ui-pages.md` shows where each one is now. The previous addresses continue to work.
+- A memory opens at the side of each page. It shows why it matched, which questions used it, its links, its history and all fields.
+- Conflicts show one at a time. The page counts only the conflicts that need a person. The server settles the other ones itself.
+- Text has a contrast of 4.5 or more in both themes, and 13 px or more. The previous smallest text was 10 px.
+- The UI draws only what is different, so a typed text, the focus and an open line stay when new numbers arrive.
+
+### Removed (web UI)
+
+- The button **Rebuild Index** in Settings. On the Rust server, `POST /index/build` does no work. On the Python server v5.19.0, it replaces all memories with the workspace files. The route does not change.
+
+### Fixed (web UI)
+
+- The button that saves the facts of a conversation was always disabled.
+- The dialog for a conversation read an old copy of the job state, so it did not see the end of a job.
+- The text of a conflict showed HTML codes such as `&amp;`.
+- A slow reply to an old search no longer replaces the results of a new search.
+
+### Added (server)
+
+- A history of the changes with the old text, in `$DATA_DIR/changes.db`: `GET /changes`, `GET /changes/projects`, `POST /changes/{id}/undo` and `POST /changes/{id}/redo`. `HISTORY_DAYS` (default 30, `0` turns it off) is the time that a change stays (`docs/decisions/2026-12-22-history-and-undo.md`).
+- `GET /questions` (what each tool asked, and the memories that it got), `GET /metrics/clients` (silent tools), `GET /metrics/activity`, `GET /ratings`, `GET /sources` and `GET /maintenance/status`.
+- `GET /memories` has the parameters `ids`, `project`, `tool`, `category`, `archived`, `pinned`, `order` and `uses`. The usage routes have `hours`. `POST /search` has `source_prefixes`. `GET /memory/conflicts` has `deferred`. `POST /memory/deduplicate` has `archive`. `POST /maintenance/prune` has `sample`.
+
+### Changed (server)
+
+- **A delete keeps the text for `HISTORY_DAYS`**, so that an undo can bring the memory back. To keep no text, send `purge=true` with the delete, or set `HISTORY_DAYS=0`. The web UI always sends `purge`.
+- The search for duplicates is about 7 times faster with 100,000 memories (10 seconds, before 73 seconds). It uses half of the CPU cores.
+
 ## [7.0.1] - 2026-12-21
 
 ### Security (server, remote MCP image and npm lockfile)

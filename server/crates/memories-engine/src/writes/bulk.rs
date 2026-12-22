@@ -6,12 +6,16 @@
 //! records, and they emit no event.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use memories_store::{Condition, Filter};
 use memories_types::{Link, Record};
 use serde_json::{Map, Value, json};
 
-use super::{NewMemory, Result, WriteError, Writer, chars, is_pinned, now, source_of, text_of};
+use super::{
+    NewMemory, Patch, Result, WriteError, Writer, chars, is_pinned, now, source_of, text_of,
+};
+use crate::actor;
 use crate::catalog::Entry;
 use crate::policy::{
     TrustedAuthorship, is_project_source, validate_namespace_preserving_replacement,
@@ -40,7 +44,7 @@ fn invalid(msg: impl Into<String>) -> WriteError {
 }
 
 /// Adds the link to `from` with the checks of `add_link` that need no store.
-fn push_link(from: &mut Record, to_id: i64, link_type: &str) -> Result<String> {
+pub(super) fn push_link(from: &mut Record, to_id: i64, link_type: &str) -> Result<String> {
     let links = from.links.get_or_insert_with(Vec::new);
     if links
         .iter()
@@ -100,6 +104,73 @@ fn when(r: &Record) -> Option<PyDateTime> {
         })
 }
 
+/// Rows that one thread compares at a time: they fit in the cache of the CPU.
+const SCAN_ROWS: usize = 64;
+
+/// The dot product, in lanes that the compiler can put in SIMD registers.
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    const LANES: usize = 16;
+    let ((a, a_rest), (b, b_rest)) = (a.as_chunks::<LANES>(), b.as_chunks::<LANES>());
+    let rest: f32 = a_rest.iter().zip(b_rest).map(|(x, y)| x * y).sum();
+    let mut sums = [0f32; LANES];
+    for (x, y) in a.iter().zip(b) {
+        for i in 0..LANES {
+            sums[i] += x[i] * y[i];
+        }
+    }
+    rest + sums.iter().sum::<f32>()
+}
+
+/// For each member, its `k` most similar other members at `threshold` or more.
+/// Uses half of the CPU cores, so that the server continues to answer.
+fn near_rows(
+    members: &[usize],
+    vectors: &[Option<Vec<f32>>],
+    threshold: f64,
+    k: usize,
+) -> Vec<(usize, Vec<(usize, f32)>)> {
+    let row = |i: usize| vectors[i].as_deref().unwrap_or_default();
+    // np.argsort(row)[::-1]: high first; a tie puts the higher index first.
+    let order =
+        |a: &(usize, f32), b: &(usize, f32)| b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0));
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut out = Vec::new();
+        while let Some(block) = members
+            .chunks(SCAN_ROWS)
+            .nth(next.fetch_add(1, Ordering::Relaxed))
+        {
+            let mut best: Vec<Vec<(usize, f32)>> = vec![Vec::new(); block.len()];
+            for &j in members {
+                let vj = row(j);
+                for (&i, best) in block.iter().zip(&mut best) {
+                    let sim = dot(row(i), vj);
+                    if i == j || f64::from(sim) < threshold {
+                        continue;
+                    }
+                    let hit = (j, sim);
+                    let at = best.partition_point(|x| order(x, &hit).is_lt());
+                    if at < k {
+                        best.truncate(k - 1);
+                        best.insert(at, hit);
+                    }
+                }
+            }
+            out.extend(block.iter().copied().zip(best));
+        }
+        out
+    };
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = (cores / 2).clamp(1, members.len().div_ceil(SCAN_ROWS));
+    std::thread::scope(|s| {
+        let running: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+        running
+            .into_iter()
+            .flat_map(|t| t.join().expect("the scan does not panic"))
+            .collect()
+    })
+}
+
 /// The near-duplicate pairs of `find_duplicates`, from the dense vectors in
 /// record order. Each record compares only with records of the same source;
 /// its `k` most similar records give pairs at `threshold` or more.
@@ -116,25 +187,9 @@ pub fn duplicate_pairs(
             groups.entry(s.as_str()).or_default().push(i);
         }
     }
-    let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
     let mut neighbors: Vec<Vec<(usize, f32)>> = vec![Vec::new(); sources.len()];
     for members in groups.values() {
-        for &i in members {
-            let vi = vectors[i].as_deref().unwrap_or_default();
-            let mut row: Vec<(usize, f32)> = members
-                .iter()
-                .filter(|&&j| j != i)
-                .map(|&j| (j, dot(vi, vectors[j].as_deref().unwrap_or_default())))
-                .collect();
-            // np.argsort(row)[::-1]: high first; a tie puts the higher index first.
-            let order = |a: &(usize, f32), b: &(usize, f32)| {
-                b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0))
-            };
-            if row.len() > k {
-                row.select_nth_unstable_by(k, order);
-                row.truncate(k);
-            }
-            row.sort_by(order);
+        for (i, row) in near_rows(members, vectors, threshold, k) {
             neighbors[i] = row;
         }
     }
@@ -355,10 +410,11 @@ impl Writer {
             serde_json::to_value(&links).unwrap_or_default(),
         );
         let item = NewMemory {
-            text: merged_text,
+            text: merged_text.clone(),
             source: source.to_owned(),
             metadata: None,
         };
+        let mut before = Vec::new();
         let unique: Vec<u64> = ids.iter().map(|&i| i as u64).collect();
         let reserved = self.e().state.reserve_ids(1)?;
         let new_id = reserved.start as i64;
@@ -371,10 +427,12 @@ impl Writer {
                 self.linked(new_id, l.to_id, "supersedes", source);
             }
             let records = self.records(&unique).await?;
+            before.clone_from(&records);
             self.archive(records, None).await
         };
         let done = steps.await;
         self.close(entry, &op, done).await?;
+        self.note_replaced(&before, &[new_id as u64], source, &merged_text, "merge");
         Ok(json!({"id": new_id, "archived": ids}))
     }
 
@@ -427,6 +485,7 @@ impl Writer {
         let order: Vec<u64> = cache.keys().copied().collect();
         let (mut resolved, mut review, mut orphaned) = (Vec::new(), Vec::new(), Vec::new());
         let mut dirty = BTreeSet::new();
+        let mut settled = Vec::new();
         for mid in order {
             let (skip, cw) = {
                 let m = &cache[&mid];
@@ -514,6 +573,7 @@ impl Writer {
             };
             if !dry_run {
                 let mut loser = cache.remove(&loser_id).expect("in cache");
+                settled.push((loser.clone(), winner_id));
                 loser.archived = Some(true);
                 loser.extra.remove("archived");
                 loser.superseded_by = Some(winner_id as i64);
@@ -545,6 +605,12 @@ impl Writer {
             resolved.push(json!({"kept": winner_id, "archived": loser_id, "flagger": mid}));
         }
         self.store_all(&cache, &dirty).await?;
+        for (loser, winner) in &settled {
+            let w = &cache[winner];
+            let text = text_of(w).unwrap_or_default();
+            let old = std::slice::from_ref(loser);
+            self.note_replaced(old, &[*winner], &source_of(w), &text, "conflict");
+        }
         let mut out = json!({
             "dry_run": dry_run, "policy": policy,
             "resolved": resolved, "needs_review": review, "orphaned": orphaned,
@@ -607,7 +673,7 @@ impl Writer {
             ids.iter().map(|id| dense.remove(id).flatten()).collect();
         let k = DUP_NEIGHBORS.min(records.len());
         // shortcut: compares each pair of one source (Python compares all
-        // pairs); a source with very many records makes this slow. Use a
+        // pairs): 25,000 active records of one source take about 10 seconds. Use a
         // filtered Qdrant search for each record if that becomes a problem.
         let pairs = {
             let sources = sources.clone();
@@ -632,8 +698,9 @@ impl Writer {
 
     /// `deduplicate`: remove the later record of each same-source pair.
     /// Archived records are not in the scan (finding 16): the old record of a
-    /// supersede must not remove its active replacement.
-    pub async fn deduplicate(&self, threshold: f64, dry_run: bool) -> Result<Value> {
+    /// supersede must not remove its active replacement. With `archive`, the
+    /// later record goes to the archive (Rust only).
+    pub async fn deduplicate(&self, threshold: f64, dry_run: bool, archive: bool) -> Result<Value> {
         let (pairs, scanned) = self.scan_duplicates(threshold, true).await?;
         if pairs.is_empty() {
             return Ok(json!({"duplicate_pairs": 0, "removed": 0, "dry_run": dry_run}));
@@ -691,10 +758,29 @@ impl Writer {
                              "remaining": self.e().count(), "dry_run": false}));
         }
         let ids: Vec<u64> = remove.into_iter().collect();
+        if archive {
+            let archived = Patch {
+                archived: Some(true),
+                ..Patch::default()
+            };
+            let mut done = 0;
+            for &id in &ids {
+                let write = self.update_locked(id as i64, archived.clone(), None, false);
+                match actor::because("duplicate", write).await {
+                    Ok(_) => done += 1,
+                    // The source accepts no write without an author.
+                    Err(WriteError::Policy(_)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            return Ok(json!({"duplicate_pairs": pairs.len(), "removed": 0,
+                             "archived": done, "remaining": self.e().count(),
+                             "dry_run": false}));
+        }
         // Python writes `_backup("pre_dedup")` first; a snapshot is the recovery point here.
         self.snapshot("pre_dedup").await?;
         let records = self.records(&ids).await?;
-        self.remove(&records).await?;
+        actor::because("duplicate", self.remove(&records)).await?;
         Ok(json!({"duplicate_pairs": pairs.len(), "removed": ids.len(),
                   "remaining": self.e().count(), "dry_run": false}))
     }
@@ -744,6 +830,42 @@ mod tests {
             near.iter().map(|p| (p.0, p.1)).collect::<Vec<_>>(),
             vec![(0, 1), (1, 4)]
         );
+    }
+
+    #[test]
+    fn near_rows_finds_what_a_plain_comparison_finds() {
+        // 150 records in 30 groups of near copies, in 20 dimensions.
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as f32 / 65_536.0 - 0.5
+        };
+        let base: Vec<Vec<f32>> = (0..30).map(|_| (0..20).map(|_| next()).collect()).collect();
+        let vectors: Vec<Option<Vec<f32>>> = (0..150)
+            .map(|i| {
+                let v: Vec<f32> = base[i % 30].iter().map(|x| x + next() * 0.3).collect();
+                let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+                Some(v.iter().map(|x| x / n).collect())
+            })
+            .collect();
+        let members: Vec<usize> = (0..150).filter(|i| i % 7 != 0).collect();
+        let (threshold, k) = (0.9, 3);
+        let mut found = near_rows(&members, &vectors, threshold, k);
+        found.sort_by_key(|r| r.0);
+        assert_eq!(found.iter().map(|r| r.0).collect::<Vec<_>>(), members);
+        assert!(found.iter().any(|r| r.1.len() == k));
+        for (i, row) in found {
+            let v = |i: usize| vectors[i].as_deref().unwrap();
+            let mut all: Vec<(usize, f32)> = members
+                .iter()
+                .filter(|&&j| j != i)
+                .map(|&j| (j, dot(v(i), v(j))))
+                .filter(|h| f64::from(h.1) >= threshold)
+                .collect();
+            all.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.0.cmp(&a.0)));
+            all.truncate(k);
+            assert_eq!(row, all, "record {i}");
+        }
     }
 
     #[test]

@@ -5,11 +5,13 @@ pub mod audit;
 pub mod auth;
 pub mod backup;
 pub mod bulk;
+pub mod changes;
 pub mod error;
 pub mod events;
 pub mod extract;
 pub mod healthcheck;
 pub mod history;
+pub mod insight;
 pub mod keys;
 pub mod maintenance;
 pub mod migrate;
@@ -41,6 +43,7 @@ use axum::{
     routing::{MethodFilter, delete, get, on, patch, post},
 };
 use memories_engine::Engine;
+use memories_engine::actor::{self, Actor};
 use memories_engine::events::EventBus;
 use memories_engine::writes::Writer;
 use memories_types::config;
@@ -81,6 +84,9 @@ pub struct Config {
     pub metrics_history_sec: u64,
     /// `METRICS_HISTORY_DAYS`: the days of history that `metrics.db` keeps.
     pub metrics_history_days: u64,
+    /// `HISTORY_DAYS`: the days that the texts of the changes (`changes.db`)
+    /// and of the questions (`usage.db`) stay; 0 stores none.
+    pub history_days: u64,
 }
 
 impl Config {
@@ -124,6 +130,8 @@ impl Config {
                 14,
             )?
             .max(1) as u64,
+            history_days: config::int_strict("HISTORY_DAYS", var("HISTORY_DAYS").as_deref(), 30)?
+                .max(0) as u64,
         })
     }
 }
@@ -171,6 +179,10 @@ pub struct AppState {
     pub reload: Mutex<Value>,
     /// `metrics.db`; `None` when the history is off or the file cannot open.
     pub history: Option<history::History>,
+    /// The scheduled jobs that run. Not set when the scheduler is off.
+    pub scheduler: OnceLock<maintenance::SchedulerConfig>,
+    /// `HISTORY_DAYS`.
+    pub history_days: u64,
 }
 
 impl AppState {
@@ -191,7 +203,8 @@ impl AppState {
     ) -> Arc<Self> {
         // As Python: a usage.db that cannot open stops the start.
         let usage = cfg.usage_tracking.then(|| {
-            let u = Usage::open(&cfg.data_dir.join("usage.db")).expect("cannot open usage.db");
+            let u = Usage::open_with(&cfg.data_dir.join("usage.db"), cfg.history_days)
+                .expect("cannot open usage.db");
             tracing::info!("Usage tracking enabled");
             u
         });
@@ -234,6 +247,8 @@ impl AppState {
                     .ok()
                 })
                 .flatten(),
+            scheduler: OnceLock::new(),
+            history_days: cfg.history_days,
         })
     }
 }
@@ -452,7 +467,7 @@ pub fn app(state: Arc<AppState>) -> Router {
             post(events::create_webhook).get(events::list_webhooks),
         )
         .route("/webhooks/{webhook_id}", delete(events::delete_webhook));
-    let protected = usage_routes::routes(protected);
+    let protected = insight::routes(changes::routes(usage_routes::routes(protected)));
     let protected =
         stubs(protected, false).route_layer(from_fn_with_state(state.clone(), auth::require_key));
     let public = stubs(
@@ -485,7 +500,8 @@ pub fn app(state: Arc<AppState>) -> Router {
 
 /// Finding 12: each request that can write (all methods but GET) runs in its
 /// own task. A client that closes the connection drops only the wait for the
-/// reply, so the write does not stop between two steps.
+/// reply, so the write does not stop between two steps. The history of the
+/// changes reads the client of the request from the actor of the task.
 async fn finish_writes(
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -494,7 +510,11 @@ async fn finish_writes(
     if request.method() == axum::http::Method::GET {
         return next.run(request).await;
     }
-    match tokio::spawn(next.run(request)).await {
+    let actor = Actor {
+        client: search::Caller::of(request.headers()).client,
+        ..Actor::default()
+    };
+    match tokio::spawn(actor::run(actor, next.run(request))).await {
         Ok(response) => response,
         // CatchPanicLayer runs inside the task, so only a cancel arrives here.
         Err(e) => {

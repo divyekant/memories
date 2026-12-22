@@ -55,19 +55,18 @@ The first `docker compose up` builds the Rust server from `server/`. The build t
 
 ### Web UI
 
-The built-in UI at `/ui` provides:
-- **Dashboard** — memory stats, extraction metrics, server info
-- **Memories** — browse, search, filter, and manage memories with list+detail or grid view
-  - Create, inline edit, pin/archive with undo, bulk actions (archive/delete/retag/re-source/merge)
-  - Extraction trigger with dry-run preview and per-fact approve/reject
-  - Tabbed detail panel: Overview (edit) | Lifecycle (origin, confidence, audit timeline, feedback history) | Links
-  - Conflict resolution modal (Keep A/B/Merge/Defer with soft archive)
-- **Extractions** — extraction job stats and token usage
-- **API Keys** — configure authentication
-- **Health** — conflicts, problem queries (negative feedback), stale memories (retrieved but never useful), evidence strength badges
-- **Settings** — provider config, server info, theme toggle (dark/light/system), export and maintenance
+The UI at `/ui` shows what your tools remember. You can see what they learned and changed, and what they used. You can correct it in one step.
 
-No build step — vanilla JS + CSS served directly from `webui/`.
+- **Today** — what your tools learned, changed, removed and asked since yesterday. **Put it back** takes one change back. For each question, you see the memories that the tool got.
+- **Memories** — search and filter all memories by project, category, tool and state, as a list or a grid. Open a memory to see why it matched, who used it, its links and its history, and to edit, pin, move, link, archive or delete it. **Select** changes many memories at one time.
+- **Monitor** — answers, learning, cost, speed, load, server memory, tools and storage. The page says when a tool stops to save memories, and shows how to fix it.
+- **Maintain** — the conflicts that need you, one at a time. Then memories that never help, bad results, duplicates, old memories, and backup, export and restore.
+- **Settings** — access keys, the key of this browser, the theme and the server.
+- **+** adds a memory, or finds the facts in a conversation and lets you approve each one.
+
+Press `/` to go to the search. A change of a memory has an **Undo**. A delete has none, so the UI asks first. The pages work on a phone, in light and dark.
+
+The UI has no build step: it is JavaScript and CSS from `webui/`. The pages and the design rules are in `docs/decisions/2026-12-22-web-ui-pages.md`, and `tests/test_web_ui.py` checks them.
 
 ---
 
@@ -1633,9 +1632,19 @@ memories/
     backup-gdrive.sh      # Optional Google Drive upload
     install-cron.sh       # Cron job installer
   webui/
-    index.html            # Memory browser entry page (/ui)
-    styles.css            # UI styling
-    app.js                # Browser-side pagination/filter logic
+    index.html            # The page (/ui)
+    styles.css            # Design tokens and styles
+    app.js                # Runs the action of each button, field and key
+    frame.js              # Header, routes, side panel, messages with Undo
+    today.js              # Page: what changed, and what the tools asked
+    memories.js           # Page: search, filters, select many
+    memory.js             # Side panel of a memory, and the forms to add and correct
+    monitor.js            # Page: answers, learning, cost, speed, tools
+    maintain.js           # Page: conflicts, duplicates, old memories, backups
+    settings.js           # Page: keys, theme, server
+    parts.js, charts.js   # Lists, buttons, icons, charts
+    api.js, utils.js      # Requests, HTML templates, numbers and times
+    morph.js              # Draws only what is different
   integrations/
     claude-code/
       install.sh          # Auto-detect installer (Claude/Codex/OpenCode/Cursor/OpenClaw)

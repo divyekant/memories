@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use super::{
     CHUNK, NewMemory, Patch, Result, WriteError, Writer, avgdl, is_pinned, source_of, text_of,
 };
+use crate::actor;
 use crate::keyword::doc_vector;
 use crate::policy::{
     TrustedAuthorship, is_project_source, is_reserved_namespace_source, parse_memory_source,
@@ -579,6 +580,7 @@ impl Writer {
                 p.extend(fields);
                 r = Record::from_payload(r.id, p);
                 self.e().catalog_mut().put(&r);
+                self.note_archived(&r, "policy");
                 done.push(action(&r, age, conf, reasons, "archived"));
             }
             actions = done;
@@ -658,7 +660,7 @@ impl Writer {
             )])),
             ..Patch::default()
         };
-        match self.update_locked(id, patch, None, false).await {
+        match actor::because("prune", self.update_locked(id, patch, None, false)).await {
             Ok(_) => Ok(true),
             Err(WriteError::Policy(_)) => Ok(false),
             Err(e) => Err(e),
@@ -827,6 +829,7 @@ impl Writer {
         let added: Vec<u64> = reserved.clone().collect();
         let op = json!({"op": "merge", "ids": unique, "new": first});
         let entry = self.begin(&op)?;
+        let mut before = Vec::new();
         let steps = async {
             self.put_new(items, Some(&trusted), extra, reserved).await?;
             for &n in &added {
@@ -835,10 +838,13 @@ impl Writer {
                 }
             }
             let records = self.records(&unique).await?;
+            before.clone_from(&records);
             self.archive(records, Some(first)).await
         };
         let done = steps.await;
         self.close(entry, &op, done).await?;
+        let text = new_texts.join("\n\n");
+        self.note_replaced(&before, &added, source, &text, "consolidation");
         Ok(json!({"added_ids": added, "archived_ids": old_ids}))
     }
 

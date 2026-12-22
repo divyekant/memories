@@ -13,6 +13,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use memories_engine::actor;
 use memories_engine::policy::validate_namespace_preserving_replacement;
 use memories_engine::records::truthy;
 use memories_engine::writes::{NewMemory, Patch, WriteError, source_of};
@@ -498,7 +499,8 @@ pub async fn rename_folder(
             source: Some(target),
             ..Patch::default()
         };
-        match w.update_memory(id, patch, trusted.as_ref(), false).await {
+        let write = w.update_memory(id, patch, trusted.as_ref(), false);
+        match actor::quiet(write).await {
             Ok(_) => updated += 1,
             Err(WriteError::Policy(p)) => return Err(err(StatusCode::UNPROCESSABLE_ENTITY, p.0)),
             Err(WriteError::NotFound(m)) => {
@@ -508,6 +510,7 @@ pub async fn rename_folder(
             Err(_) => return Err(internal_error()),
         }
     }
+    w.note_moved(&old, &new, updated);
     Ok(Json(
         json!({"success": true, "updated": updated, "errors": errors,
                    "old_name": old, "new_name": new}),
@@ -576,12 +579,14 @@ pub async fn deduplicate(
     let mut m = Model::new(&map, body_loc());
     let threshold = m.float("threshold", Some(0.90), false, THRESHOLD);
     let dry_run = m.boolean("dry_run", true);
+    // Rust only: archive the later record of a pair, do not delete it.
+    let archive = m.boolean("archive", false).unwrap_or(false);
     let (threshold, dry_run) = finish(std::mem::take(&mut m.errors), threshold.zip(dry_run))
         .map_err(IntoResponse::into_response)?;
     auth.require_admin().map_err(IntoResponse::into_response)?;
     let w = writer(&state)?;
     let r = w
-        .deduplicate(threshold, dry_run)
+        .deduplicate(threshold, dry_run, archive)
         .await
         .map_err(|e| failed(e, false))?;
     if !dry_run {

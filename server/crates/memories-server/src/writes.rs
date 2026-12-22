@@ -5,6 +5,7 @@
 // Each handler returns the axum `Response` as its error; a box gives no gain here.
 #![allow(clippy::result_large_err)]
 
+use std::future::Future;
 use std::sync::Arc;
 
 use axum::{
@@ -13,6 +14,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use memories_engine::actor;
 use memories_engine::policy::{TrustedAuthorship, is_substantive_replacement};
 use memories_engine::rank::scores::py_round;
 use memories_engine::writes::{
@@ -506,6 +508,15 @@ pub async fn patch(
     Ok(Json(r))
 }
 
+/// A delete with `purge` leaves no text in the history of the changes.
+async fn purging<F: Future>(purge: Option<bool>, write: F) -> F::Output {
+    if purge.unwrap_or(false) {
+        actor::for_good(write).await
+    } else {
+        write.await
+    }
+}
+
 pub async fn delete(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthContext>,
@@ -520,8 +531,13 @@ pub async fn delete(
     if let Some((_, v)) = q.iter().rev().find(|(k, _)| k == "force") {
         query.insert("force".into(), json!(v));
     }
-    let force =
-        Fields::new(&query, vec![json!("query")], &mut errors).boolean("force", Some(false));
+    if let Some((_, v)) = q.iter().rev().find(|(k, _)| k == "purge") {
+        query.insert("purge".into(), json!(v));
+    }
+    let mut fields = Fields::new(&query, vec![json!("query")], &mut errors);
+    let force = fields.boolean("force", Some(false));
+    // Rust only: also remove the texts from the history of the changes.
+    let purge = fields.boolean("purge", Some(false));
     let id = finish(errors, id).map_err(IntoResponse::into_response)?;
     let force = force.unwrap_or(false);
     if auth.role == "read-only" {
@@ -536,8 +552,7 @@ pub async fn delete(
     if auth.prefixes.is_some() {
         require_write(&auth, &source)?;
     }
-    let mut r = w
-        .delete_memory(id, force)
+    let mut r = purging(purge, w.delete_memory(id, force))
         .await
         .map_err(|e| failed(e, true))?;
     log(&state, Caller::of(&headers).row("delete", &source, 1));
@@ -560,8 +575,11 @@ pub async fn delete_batch(
     headers: HeaderMap,
     JsonBody(map): JsonBody,
 ) -> Result<Json<Value>, Response> {
-    let ids = parse(map, |m, loc, errors| {
-        Fields::new(m, loc, errors).list("ids", (1, 1000), int)
+    let (ids, purge) = parse(map, |m, loc, errors| {
+        let mut f = Fields::new(m, loc, errors);
+        let ids = f.list("ids", (1, 1000), int);
+        let purge = f.boolean("purge", Some(false));
+        Some((ids?, purge))
     })?;
     let w = writer(&state)?;
     if auth.prefixes.is_some() {
@@ -574,8 +592,7 @@ pub async fn delete_batch(
             }
         }
     }
-    let mut r = w
-        .delete_memories(&ids)
+    let mut r = purging(purge, w.delete_memories(&ids))
         .await
         .map_err(|e| failed(e, false))?;
     log(

@@ -20,7 +20,7 @@ use memories_engine::{
     evidence::build_evidence_packet,
     rank::{PyDateTime, intent::classify_query, scores::relative_scores},
     records::py_str,
-    scope::Scope,
+    scope::{Scope, project_of},
     search::SearchArgs,
 };
 use serde_json::{Map, Value, json};
@@ -32,11 +32,13 @@ use crate::{
     error::{ApiError, JsonBody, item, list_too_short, missing},
     model::{Bounds, Model},
     shell::internal_error,
-    usage::Row,
+    usage::{Row, Usage},
 };
 
 /// The default of `graph_weight`. Python treats this exact value as "not given".
 const DEFAULT_GRAPH_WEIGHT: f64 = 0.1;
+/// The `X-Memories-Client` of the web UI.
+pub const WEB_UI: &str = "web-ui";
 /// Searches of one batch that run at the same time.
 const BATCH_LIMIT: usize = 8;
 
@@ -393,12 +395,41 @@ async fn search_body(
     Ok(json!({"query": body.query, "count": results.len(), "results": results}))
 }
 
+/// The question and the memories of its answer, for `GET /questions` (Rust
+/// only). The searches of the web UI are not questions of a tool.
+fn log_ask(u: &Usage, caller: &Caller, body: &SearchBody, results: &[Value]) {
+    if caller.client == WEB_UI {
+        return;
+    }
+    let project = body
+        .source_prefix
+        .iter()
+        .chain([&body.source])
+        .chain(body.source_prefixes.iter().flatten())
+        .find(|s| !s.is_empty())
+        .map_or("", |s| project_of(s.trim_end_matches(['/', '*'])));
+    u.log(Row::Ask {
+        query: body.query.clone(),
+        project: project.to_owned(),
+        client: caller.client.clone(),
+        session_id: caller.session_id.clone(),
+        results: results
+            .iter()
+            .filter_map(|r| {
+                let how = r["match_type"].as_str().unwrap_or("direct");
+                Some((r["id"].as_i64()?, how.to_owned()))
+            })
+            .collect(),
+    });
+}
+
 /// The usage rows of one search: the event, a retrieval row for each result,
 /// and the graph and temporal rows.
 fn log_search(state: &AppState, caller: &Caller, body: &SearchBody, results: &[Value]) {
     let Some(u) = &state.usage else {
         return;
     };
+    log_ask(u, caller, body, results);
     let count = results.len() as i64;
     let query: String = body.query.chars().take(200).collect();
     u.log(caller.row("search", &body.source, 1));
@@ -494,10 +525,11 @@ pub async fn search_evidence(
         run_search(&state, &auth, engine, &body, "search evidence").await?,
     );
     let packet = build_evidence_packet(&body.query, &results);
-    log(
-        &state,
-        Caller::of(&headers).row("search_evidence", &body.source, 1),
-    );
+    let caller = Caller::of(&headers);
+    if let Some(u) = &state.usage {
+        log_ask(u, &caller, &body, &results);
+    }
+    log(&state, caller.row("search_evidence", &body.source, 1));
     Ok(Json(json!({
         "query": body.query,
         "results": results,

@@ -21,6 +21,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use memories_engine::actor::{self, Actor};
 use memories_extract::profiles::ExtractionProfiles;
 use memories_extract::provider::Provider;
 use memories_extract::text::FallbackConfig;
@@ -271,7 +272,13 @@ async fn worker(state: Arc<AppState>, pipeline: Arc<dyn Pipeline>, id: u64) {
         };
         let source = job.request["source"].as_str().unwrap_or("").to_owned();
         // A task of its own, so that a panic in the pipeline fails only the try.
-        let outcome = match tokio::spawn(pipeline.run(state.clone(), job.request)).await {
+        let actor = Actor {
+            client: job.request["client"].as_str().unwrap_or("").to_owned(),
+            reason: "extraction".into(),
+            ..Actor::default()
+        };
+        let run = actor::run(actor, pipeline.run(state.clone(), job.request));
+        let outcome = match tokio::spawn(run).await {
             Ok(r) => r,
             Err(e) => Err(PipelineError::Retry(format!("the pipeline stopped: {e}"))),
         };
@@ -827,6 +834,7 @@ pub async fn enqueue(
         "document_at": body.document_at,
         "trusted_authorship": authorship,
         "promotion_context": body.promotion_context,
+        "client": crate::search::Caller::of(&headers).client,
     });
     let (id, max) = (job_id.clone(), ex.cfg.queue_max);
     let added = blocking(&ex.queue, move |q| {
