@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use memories_embed::TextKind;
+use memories_store::changes::ChangeLog;
 use memories_store::{Condition, Filter, NewPoint};
 use memories_types::Record;
 use serde_json::{Map, Value, json};
@@ -37,6 +38,7 @@ use crate::scope::Scope;
 use crate::search::SearchArgs;
 
 mod bulk;
+mod history;
 mod journal;
 pub mod maintenance;
 pub mod refresh;
@@ -139,6 +141,8 @@ pub struct Writer {
     pub consolidation_archive: bool,
     /// `DATA_DIR`: the snapshot manifest is in `snapshots/manifest.json`.
     data_dir: PathBuf,
+    /// `changes.db` (Rust only). `None`: the server keeps no history.
+    pub history: Option<ChangeLog>,
 }
 
 /// The text with no case, no extra spaces and no end punctuation.
@@ -241,6 +245,7 @@ impl Writer {
             same_source: true,
             consolidation_archive: true,
             data_dir,
+            history: None,
         };
         writer.repair().await?;
         Ok(writer)
@@ -375,7 +380,10 @@ impl Writer {
             }
         }
         let ids = self.e().state.reserve_ids(items.len() as u64)?;
-        self.put_new(items, trusted, extra, ids).await
+        let texts = history::texts(&items);
+        let ids = self.put_new(items, trusted, extra, ids).await?;
+        self.note_added(&texts, &ids);
+        Ok(ids)
     }
 
     /// Stores new records with the reserved `ids` (one ID for each item).
@@ -570,10 +578,11 @@ impl Writer {
         extra.insert("previous_text".into(), json!(previous_text));
         extra.insert("links".into(), Value::Array(links));
         let item = NewMemory {
-            text: new_text,
+            text: new_text.clone(),
             source: use_source.clone(),
             metadata,
         };
+        let before = old.clone();
         let ids = self.e().state.reserve_ids(1)?;
         let new_id = ids.start;
         let op = json!({"op": "supersede", "old": old_id, "new": new_id});
@@ -588,6 +597,7 @@ impl Writer {
         };
         let done = steps.await;
         self.close(entry, &op, done).await?;
+        self.note_replaced(&[before], &[new_id], &use_source, &new_text, "");
         Ok(json!({"old_id": old_id, "new_id": new_id,
                   "previous_text": previous_text, "archived_old": true}))
     }
@@ -666,6 +676,7 @@ impl Writer {
             self.e().store.replace_payload(&r).await?;
             self.e().catalog_mut().put(&r);
             self.touch()?;
+            self.note_updated(&current, &r);
             return Ok(json!({"id": id, "updated_fields": ["source"]}));
         }
 
@@ -744,6 +755,7 @@ impl Writer {
             }
         }
         self.touch()?;
+        self.note_updated(&current, &r);
         let source = source_of(&r);
         self.events.emit(
             "memory.updated",
@@ -948,6 +960,7 @@ impl Writer {
         self.e()
             .state
             .add_doc_lengths(-len, -(records.len() as i64))?;
+        self.note_deleted(records);
         self.touch()
     }
 

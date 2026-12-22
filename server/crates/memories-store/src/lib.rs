@@ -1,5 +1,6 @@
 //! Qdrant store, SQLite stores, ID counter, extract job queue, webhooks and migration.
 
+pub mod changes;
 pub mod qdrant;
 mod queue;
 mod settings;

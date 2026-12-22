@@ -11,7 +11,10 @@ use memories_store::{Condition, Filter};
 use memories_types::{Link, Record};
 use serde_json::{Map, Value, json};
 
-use super::{NewMemory, Result, WriteError, Writer, chars, is_pinned, now, source_of, text_of};
+use super::{
+    NewMemory, Patch, Result, WriteError, Writer, chars, is_pinned, now, source_of, text_of,
+};
+use crate::actor;
 use crate::catalog::Entry;
 use crate::policy::{
     TrustedAuthorship, is_project_source, validate_namespace_preserving_replacement,
@@ -355,10 +358,11 @@ impl Writer {
             serde_json::to_value(&links).unwrap_or_default(),
         );
         let item = NewMemory {
-            text: merged_text,
+            text: merged_text.clone(),
             source: source.to_owned(),
             metadata: None,
         };
+        let mut before = Vec::new();
         let unique: Vec<u64> = ids.iter().map(|&i| i as u64).collect();
         let reserved = self.e().state.reserve_ids(1)?;
         let new_id = reserved.start as i64;
@@ -371,10 +375,12 @@ impl Writer {
                 self.linked(new_id, l.to_id, "supersedes", source);
             }
             let records = self.records(&unique).await?;
+            before.clone_from(&records);
             self.archive(records, None).await
         };
         let done = steps.await;
         self.close(entry, &op, done).await?;
+        self.note_replaced(&before, &[new_id as u64], source, &merged_text, "merge");
         Ok(json!({"id": new_id, "archived": ids}))
     }
 
@@ -427,6 +433,7 @@ impl Writer {
         let order: Vec<u64> = cache.keys().copied().collect();
         let (mut resolved, mut review, mut orphaned) = (Vec::new(), Vec::new(), Vec::new());
         let mut dirty = BTreeSet::new();
+        let mut settled = Vec::new();
         for mid in order {
             let (skip, cw) = {
                 let m = &cache[&mid];
@@ -514,6 +521,7 @@ impl Writer {
             };
             if !dry_run {
                 let mut loser = cache.remove(&loser_id).expect("in cache");
+                settled.push((loser.clone(), winner_id));
                 loser.archived = Some(true);
                 loser.extra.remove("archived");
                 loser.superseded_by = Some(winner_id as i64);
@@ -545,6 +553,12 @@ impl Writer {
             resolved.push(json!({"kept": winner_id, "archived": loser_id, "flagger": mid}));
         }
         self.store_all(&cache, &dirty).await?;
+        for (loser, winner) in &settled {
+            let w = &cache[winner];
+            let text = text_of(w).unwrap_or_default();
+            let old = std::slice::from_ref(loser);
+            self.note_replaced(old, &[*winner], &source_of(w), &text, "conflict");
+        }
         let mut out = json!({
             "dry_run": dry_run, "policy": policy,
             "resolved": resolved, "needs_review": review, "orphaned": orphaned,
@@ -632,8 +646,9 @@ impl Writer {
 
     /// `deduplicate`: remove the later record of each same-source pair.
     /// Archived records are not in the scan (finding 16): the old record of a
-    /// supersede must not remove its active replacement.
-    pub async fn deduplicate(&self, threshold: f64, dry_run: bool) -> Result<Value> {
+    /// supersede must not remove its active replacement. With `archive`, the
+    /// later record goes to the archive (Rust only).
+    pub async fn deduplicate(&self, threshold: f64, dry_run: bool, archive: bool) -> Result<Value> {
         let (pairs, scanned) = self.scan_duplicates(threshold, true).await?;
         if pairs.is_empty() {
             return Ok(json!({"duplicate_pairs": 0, "removed": 0, "dry_run": dry_run}));
@@ -691,10 +706,29 @@ impl Writer {
                              "remaining": self.e().count(), "dry_run": false}));
         }
         let ids: Vec<u64> = remove.into_iter().collect();
+        if archive {
+            let archived = Patch {
+                archived: Some(true),
+                ..Patch::default()
+            };
+            let mut done = 0;
+            for &id in &ids {
+                let write = self.update_locked(id as i64, archived.clone(), None, false);
+                match actor::because("duplicate", write).await {
+                    Ok(_) => done += 1,
+                    // The source accepts no write without an author.
+                    Err(WriteError::Policy(_)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            return Ok(json!({"duplicate_pairs": pairs.len(), "removed": 0,
+                             "archived": done, "remaining": self.e().count(),
+                             "dry_run": false}));
+        }
         // Python writes `_backup("pre_dedup")` first; a snapshot is the recovery point here.
         self.snapshot("pre_dedup").await?;
         let records = self.records(&ids).await?;
-        self.remove(&records).await?;
+        actor::because("duplicate", self.remove(&records)).await?;
         Ok(json!({"duplicate_pairs": pairs.len(), "removed": ids.len(),
                   "remaining": self.e().count(), "dry_run": false}))
     }

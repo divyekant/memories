@@ -16,6 +16,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use memories_engine::actor;
 use memories_engine::rank::PyDateTime;
 use memories_engine::rank::pydt::weekday;
 use memories_engine::records::{py_str, truthy};
@@ -437,6 +438,7 @@ async fn archive_candidates(
 }
 
 /// `POST /maintenance/prune?dry_run=`. `pruned` is the count of archived records.
+/// Rust only: `sample=n` adds the IDs of the first n candidates.
 pub async fn prune(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthContext>,
@@ -444,6 +446,10 @@ pub async fn prune(
     Query(q): Query<Vec<(String, String)>>,
 ) -> Reply {
     let dry_run = query_dry_run(&q)?;
+    let mut errors = Vec::new();
+    let sample = crate::admin::last(&q, "sample")
+        .map(|_| crate::admin::query_int(&q, "sample", 0, 0, Some(100), &mut errors));
+    crate::usage_routes::checked(errors)?;
     admin(&auth)?;
     let w = writer(&state)?;
     let _job = state.jobs.lock().await;
@@ -470,9 +476,11 @@ pub async fn prune(
         )
         .await;
     }
-    Ok(Json(
-        json!({"candidates": candidates.len(), "pruned": pruned, "dry_run": dry_run}),
-    ))
+    let mut out = json!({"candidates": candidates.len(), "pruned": pruned, "dry_run": dry_run});
+    if let Some(n) = sample {
+        out["sample"] = json!(candidates.iter().take(n as usize).collect::<Vec<_>>());
+    }
+    Ok(Json(out))
 }
 
 // ---- policies, compact, reembed --------------------------------------------------
@@ -906,7 +914,8 @@ pub async fn scheduler(state: Arc<AppState>, cfg: SchedulerConfig, provider: Arc
                     continue;
                 }
                 if decision == Decision::Run {
-                    run_job(&state, &w, &provider, job, &cfg).await;
+                    let run = run_job(&state, &w, &provider, job, &cfg);
+                    actor::because(job.name, run).await;
                 }
             }
         }

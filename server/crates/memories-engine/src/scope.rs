@@ -33,6 +33,20 @@ pub fn source_matches_scope(source: &str, prefix: &str, boundary: bool) -> bool 
     }
 }
 
+/// The project of a source: the part after the first `/`, or the whole source.
+/// `changes.db` uses the same rule in SQL.
+pub fn project_of(source: &str) -> &str {
+    match source.split_once('/') {
+        Some((_, project)) if !project.is_empty() => project,
+        _ => source.trim_end_matches('/'),
+    }
+}
+
+/// The tool of a source: the part before the first `/`.
+pub fn tool_of(source: &str) -> &str {
+    source.split('/').next().unwrap_or_default()
+}
+
 /// `project_memory.is_reserved_namespace_source`.
 pub fn is_reserved_source(source: &str) -> bool {
     source.starts_with("project/") || source.starts_with("person/")

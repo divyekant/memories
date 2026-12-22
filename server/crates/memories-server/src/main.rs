@@ -421,11 +421,26 @@ async fn open_writer(cfg: &Config, state: &AppState) -> Result<Option<Arc<Writer
         .await
         .map_err(|e| e.to_string())?;
     writer.events = state.events.clone();
+    if cfg.history_days > 0 {
+        // The server starts without a history when the file cannot open.
+        if let Err(e) = writer.keep_history(&cfg.data_dir, cfg.history_days) {
+            tracing::error!(error = %e, "the history of the changes is off");
+        }
+    }
     writer.same_source =
         config::parse_bool(std::env::var("DUPLICATE_SAME_SOURCE").ok().as_deref(), true);
     writer.consolidation_archive =
         config::parse_bool(std::env::var("CONSOLIDATION_ARCHIVE").ok().as_deref(), true);
-    Ok(Some(Arc::new(writer)))
+    let writer = Arc::new(writer);
+    let w = writer.clone();
+    tokio::spawn(async move {
+        match w.fill_history().await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(rows = n, "changes.db: filled with the stored memories"),
+            Err(e) => tracing::warn!(error = %e, "changes.db: the first fill failed"),
+        }
+    });
+    Ok(Some(writer))
 }
 
 async fn serve(port: u16, state: Arc<AppState>, migrate_first: Option<Config>) {
@@ -508,11 +523,14 @@ async fn serve(port: u16, state: Arc<AppState>, migrate_first: Option<Config>) {
         }
     };
     let scheduler = match (&state.extract.provider, maint.enabled) {
-        (Some(p), true) => Some(tokio::spawn(memories_server::maintenance::scheduler(
-            state.clone(),
-            maint,
-            p.clone(),
-        ))),
+        (Some(p), true) => {
+            let _ = state.scheduler.set(maint.clone());
+            Some(tokio::spawn(memories_server::maintenance::scheduler(
+                state.clone(),
+                maint,
+                p.clone(),
+            )))
+        }
         _ => None,
     };
     axum::serve(

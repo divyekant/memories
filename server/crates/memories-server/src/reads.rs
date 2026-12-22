@@ -7,7 +7,8 @@
 // Each handler returns the axum `Response` as its error; a box gives no gain here.
 #![allow(clippy::result_large_err)]
 
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path as FsPath;
 use std::sync::Arc;
 
@@ -17,7 +18,13 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use memories_engine::{Engine, rank::PyDateTime, records, scope::source_matches_scope};
+use memories_engine::{
+    Engine,
+    catalog::Entry,
+    rank::PyDateTime,
+    records,
+    scope::{project_of, source_matches_scope, tool_of},
+};
 use memories_store::{Condition, Filter, QdrantStore, StoreError};
 use memories_types::Record;
 use serde_json::{Map, Value, json};
@@ -175,7 +182,11 @@ fn py_bool(raw: &str) -> Option<bool> {
 }
 
 /// `name: Optional[bool] = Query(None)` (a `bool` with a default reads `None` as that default).
-fn query_bool(q: &[(String, String)], name: &str, errors: &mut Vec<Value>) -> Option<bool> {
+pub(crate) fn query_bool(
+    q: &[(String, String)],
+    name: &str,
+    errors: &mut Vec<Value>,
+) -> Option<bool> {
     let raw = last(q, name)?;
     let v = py_bool(raw);
     if v.is_none() {
@@ -465,6 +476,173 @@ pub async fn count(
     Ok(Json(json!({"count": count})))
 }
 
+/// The parameters of `GET /memories` that Python does not have (the web UI
+/// uses them). With one of them, the server picks the records from the
+/// catalog. Without them, the reply is the reply of v5.19.0.
+struct Pick {
+    /// These records, in this order.
+    ids: Option<Vec<u64>>,
+    /// The part of the source after the first `/`, and the part before it.
+    project: Option<String>,
+    tool: Option<String>,
+    category: Option<String>,
+    archived: Option<bool>,
+    order: Order,
+    /// Adds `uses` and `last_used` to each record.
+    uses: bool,
+}
+
+#[derive(PartialEq)]
+enum Order {
+    New,
+    Old,
+    Used,
+}
+
+impl Pick {
+    const NAMES: [&str; 7] = [
+        "ids", "project", "tool", "category", "archived", "order", "uses",
+    ];
+
+    fn read(q: &[(String, String)], errors: &mut Vec<Value>) -> Option<Self> {
+        if !Self::NAMES.iter().any(|n| last(q, n).is_some()) {
+            return None;
+        }
+        let ids = last(q, "ids").map(|raw| {
+            let ids: Option<Vec<u64>> = raw
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.parse().ok())
+                .collect();
+            ids.filter(|l| l.len() <= 500).unwrap_or_else(|| {
+                errors.push(item(
+                    "int_parsing",
+                    json!(["query", "ids"]),
+                    "Input should be 500 memory IDs or less, with a comma between them",
+                    json!(raw),
+                ));
+                Vec::new()
+            })
+        });
+        let order = match last(q, "order") {
+            None | Some("new") => Order::New,
+            Some("old") => Order::Old,
+            Some("used") => Order::Used,
+            Some(raw) => {
+                errors.push(item(
+                    "literal_error",
+                    json!(["query", "order"]),
+                    "Input should be 'new', 'old' or 'used'",
+                    json!(raw),
+                ));
+                Order::New
+            }
+        };
+        let text = |name: &str| last(q, name).map(str::to_owned);
+        Some(Self {
+            ids,
+            project: text("project"),
+            tool: text("tool"),
+            category: text("category"),
+            archived: query_bool(q, "archived", errors),
+            order,
+            uses: query_bool(q, "uses", errors).unwrap_or(false),
+        })
+    }
+
+    /// The IDs that match, in the order of the request.
+    fn select(
+        &self,
+        engine: &Engine,
+        scope: &Scope,
+        auth: &AuthContext,
+        pinned: Option<bool>,
+        used: &HashMap<u64, i64>,
+    ) -> Vec<u64> {
+        let source_fits = |s: &str| {
+            scope.matches(s)
+                && auth.can_read(s)
+                && self.project.as_deref().is_none_or(|p| project_of(s) == p)
+                && self.tool.as_deref().is_none_or(|t| tool_of(s) == t)
+        };
+        let fits = |e: &Entry| {
+            self.archived.is_none_or(|a| e.archived == a)
+                && pinned.is_none_or(|p| e.pinned == p)
+                && self.category.as_deref().is_none_or(|c| e.category() == c)
+        };
+        let catalog = engine.catalog();
+        if let Some(ids) = &self.ids {
+            let one = |id: &&u64| {
+                catalog
+                    .get(**id as i64)
+                    .is_some_and(|e| fits(e) && source_fits(&e.source))
+            };
+            return ids.iter().filter(one).copied().collect();
+        }
+        // Many records have the same source: test each source one time.
+        let sources: HashSet<&str> = catalog
+            .sources()
+            .keys()
+            .map(String::as_str)
+            .filter(|s| source_fits(s))
+            .collect();
+        let mut ids: Vec<u64> = catalog
+            .iter()
+            .filter(|(_, e)| fits(e) && sources.contains(e.source.as_str()))
+            .map(|(id, _)| id)
+            .collect();
+        match self.order {
+            Order::Old => {}
+            Order::New => ids.reverse(),
+            Order::Used => ids.sort_by_key(|id| Reverse((used.get(id).copied().unwrap_or(0), *id))),
+        }
+        ids
+    }
+}
+
+/// `GET /memories` with a parameter of [`Pick`].
+async fn list_picked(
+    state: &Arc<AppState>,
+    auth: &AuthContext,
+    pick: Pick,
+    scope: Scope,
+    pinned: Option<bool>,
+    offset: usize,
+    limit: usize,
+) -> Result<Json<Value>, Response> {
+    let rd = reader(state)?;
+    let used = match pick.order {
+        Order::Used => crate::usage_routes::read(state, |u| u.use_counts()).await?,
+        _ => None,
+    };
+    let ids = pick.select(rd.engine, &scope, auth, pinned, &used.unwrap_or_default());
+    let page: Vec<u64> = ids.iter().skip(offset).take(limit).copied().collect();
+    let records = rd.get_many(&page).await.map_err(uncaught_500)?;
+    let by_id: BTreeMap<u64, &Record> = records.iter().map(|r| (r.id, r)).collect();
+    let uses = if pick.uses {
+        let page = page.clone();
+        crate::usage_routes::read(state, move |u| u.uses(&page)).await?
+    } else {
+        None
+    };
+    let now = PyDateTime::now_utc();
+    let memories: Vec<Value> = page
+        .iter()
+        .filter_map(|id| by_id.get(id))
+        .map(|r| {
+            let mut v = with_confidence(r, &now);
+            if let Some((n, at)) = uses.as_ref().and_then(|u| u.get(&r.id)) {
+                v["uses"] = json!(n);
+                v["last_used"] = json!(Some(at).filter(|t| !t.is_empty()));
+            }
+            v
+        })
+        .collect();
+    Ok(Json(
+        json!({"memories": memories, "total": ids.len(), "offset": offset, "limit": limit}),
+    ))
+}
+
 pub async fn list(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthContext>,
@@ -475,8 +653,21 @@ pub async fn list(
     let limit = query_int(&q, "limit", 20, 1, Some(5000), &mut errors);
     let scope = Scope::read(&q, &mut errors);
     let pinned = query_bool(&q, "pinned", &mut errors);
+    let pick = Pick::read(&q, &mut errors);
     check(errors)?;
     scope.check_access(&auth)?;
+    if let Some(p) = pick {
+        return list_picked(
+            &state,
+            &auth,
+            p,
+            scope,
+            pinned,
+            offset as usize,
+            limit as usize,
+        )
+        .await;
+    }
     let rd = reader(&state)?;
     // The key scope and `pinned` go into the Qdrant filter, so each page is
     // full. Python removed them from the page after the page read.

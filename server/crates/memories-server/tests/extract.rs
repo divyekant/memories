@@ -310,7 +310,7 @@ async fn a_job_runs_and_keeps_the_python_fields() {
         echo,
         json!({"messages": MESSAGES, "source": "claude-code/voltis/extract", "context": "stop",
                "allowed_prefixes": null, "debug": true, "dry_run": true, "document_at": "2026-01-02",
-               "trusted_authorship": null, "promotion_context": null})
+               "trusted_authorship": null, "promotion_context": null, "client": ""})
     );
     assert_eq!(pipe.calls.load(Ordering::SeqCst), 1);
 

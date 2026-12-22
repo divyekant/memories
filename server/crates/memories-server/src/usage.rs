@@ -8,7 +8,7 @@
 
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use memories_engine::rank::scores::py_round;
 use rusqlite::{Connection, ToSql, params, params_from_iter};
@@ -105,6 +105,33 @@ CREATE TABLE IF NOT EXISTS temporal_search_events (
 CREATE INDEX IF NOT EXISTS idx_temporal_search_ts ON temporal_search_events(ts);
 ";
 
+/// Rust only: what each tool asked, and the memories of the answer. The rows
+/// stay `HISTORY_DAYS`, because they hold the texts of the questions.
+const ASKS_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS asks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    query TEXT NOT NULL,
+    project TEXT NOT NULL,
+    client TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    results INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_asks_ts ON asks(ts);
+CREATE TABLE IF NOT EXISTS ask_results (
+    ask_id INTEGER NOT NULL,
+    rank INTEGER NOT NULL,
+    memory_id INTEGER NOT NULL,
+    match_type TEXT NOT NULL,
+    PRIMARY KEY (ask_id, rank)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_ask_results_memory ON ask_results(memory_id);
+";
+/// The default of `HISTORY_DAYS`.
+pub const HISTORY_DAYS: u64 = 30;
+/// The writer removes the old questions one time in this period.
+const PURGE_EACH: Duration = Duration::from_secs(3_600);
+
 /// The columns that the Python migrations add to a database of an older version.
 const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("api_events", "client", "TEXT DEFAULT ''"),
@@ -125,6 +152,20 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The cost in USD. An unknown model costs $1 and $4 for each 1M tokens.
+pub(crate) fn model_cost(model: &str, input: i64, output: i64) -> f64 {
+    let (pin, pout) = match MODEL_PRICING.iter().find(|(m, ..)| *m == model) {
+        Some((_, i, o)) => (*i, *o),
+        None => {
+            tracing::warn!(
+                "Unknown model {model:?} for pricing; using fallback $1/$4 per 1M tokens"
+            );
+            (1.0, 4.0)
+        }
+    };
+    input as f64 / 1_000_000.0 * pin + output as f64 / 1_000_000.0 * pout
+}
+
 /// Per-model prices in USD for each 1M tokens (`MODEL_PRICING`).
 const MODEL_PRICING: &[(&str, f64, f64)] = &[
     ("claude-haiku-5-5", 0.10, 0.50),
@@ -135,13 +176,17 @@ const MODEL_PRICING: &[(&str, f64, f64)] = &[
     ("gemma3:4b", 0.0, 0.0),
 ];
 
-/// `PERIOD_SQL`. An unknown period reads as `7d`.
-fn period_sql(period: &str) -> &'static str {
+/// `PERIOD_SQL`. An unknown period reads as `7d`. Rust only: `<n>h` is the
+/// last n hours (the `hours` parameter of the routes).
+fn period_sql(period: &str) -> String {
+    let last = |t: &str| format!("AND ts >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-{t}')");
+    let hours = period.strip_suffix('h').and_then(|h| h.parse::<u32>().ok());
     match period {
-        "today" => "AND ts >= strftime('%Y-%m-%dT00:00:00Z', 'now')",
-        "30d" => "AND ts >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-30 days')",
-        "all" => "",
-        _ => "AND ts >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')",
+        _ if hours.is_some() => last(&format!("{} hours", hours.unwrap_or_default())),
+        "today" => "AND ts >= strftime('%Y-%m-%dT00:00:00Z', 'now')".into(),
+        "30d" => last("30 days"),
+        "all" => String::new(),
+        _ => last("7 days"),
     }
 }
 
@@ -209,6 +254,14 @@ pub enum Row {
         has_since: bool,
         has_until: bool,
         auto_detected: bool,
+    },
+    /// Rust only: one question and its answer, the best memory first.
+    Ask {
+        query: String,
+        project: String,
+        client: String,
+        session_id: String,
+        results: Vec<(i64, String)>,
     },
 }
 
@@ -308,6 +361,26 @@ impl Row {
                     i64::from(*auto_detected)
                 ],
             ),
+            Row::Ask {
+                query,
+                project,
+                client,
+                session_id,
+                results,
+            } => {
+                c.execute(
+                    "INSERT INTO asks (query, project, client, session_id, results) VALUES (?, ?, ?, ?, ?)",
+                    params![cut(query, 500), project, cut(client, 100), cut(session_id, 200), results.len() as i64],
+                )?;
+                let ask = c.last_insert_rowid();
+                let mut st = c.prepare_cached(
+                    "INSERT INTO ask_results (ask_id, rank, memory_id, match_type) VALUES (?, ?, ?, ?)",
+                )?;
+                for (i, (memory_id, match_type)) in results.iter().enumerate() {
+                    st.execute(params![ask, i as i64 + 1, memory_id, match_type])?;
+                }
+                Ok(1)
+            }
         }
     }
 }
@@ -322,6 +395,8 @@ pub struct Usage {
     tx: mpsc::Sender<Cmd>,
     /// The connection of the reads. One read at a time.
     read: Mutex<Connection>,
+    /// The days that the questions stay; 0 stores no question.
+    history_days: u64,
 }
 
 fn connect(path: &Path) -> rusqlite::Result<Connection> {
@@ -336,8 +411,14 @@ impl Usage {
     /// Opens or makes the database, runs the Python migrations, and starts
     /// the writer thread. The thread stops when the `Usage` is dropped.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        Self::open_with(path, HISTORY_DAYS)
+    }
+
+    /// [`Usage::open`] with the days that the questions stay.
+    pub fn open_with(path: &Path, history_days: u64) -> rusqlite::Result<Self> {
         let w = connect(path)?;
         w.execute_batch(SCHEMA)?;
+        w.execute_batch(ASKS_SCHEMA)?;
         for (table, col, decl) in ADDED_COLUMNS {
             let has = w
                 .prepare(&format!(
@@ -360,12 +441,13 @@ impl Usage {
         let (tx, rx) = mpsc::channel(QUEUE_MAX);
         std::thread::Builder::new()
             .name("usage-writer".into())
-            .spawn(move || writer(w, rx))
+            .spawn(move || writer(w, rx, history_days))
             .expect("cannot start the usage writer thread");
         tracing::info!("Usage tracker initialized: {}", path.display());
         Ok(Self {
             tx,
             read: Mutex::new(read),
+            history_days,
         })
     }
 
@@ -375,6 +457,9 @@ impl Usage {
             && signal != "useful"
             && signal != "not_useful"
         {
+            return;
+        }
+        if self.history_days == 0 && matches!(row, Row::Ask { .. }) {
             return;
         }
         if self.tx.try_send(Cmd::Row(row)).is_err() {
@@ -399,7 +484,11 @@ impl Usage {
         rx.await.unwrap_or(false)
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub fn history_days(&self) -> u64 {
+        self.history_days
+    }
+
+    pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.read.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -472,17 +561,11 @@ impl Usage {
         }
         let mut cost = 0.0;
         for (model, d) in &by_model {
-            let (pin, pout) = match MODEL_PRICING.iter().find(|(m, ..)| m == model) {
-                Some((_, i, o)) => (*i, *o),
-                None => {
-                    tracing::warn!(
-                        "Unknown model {model:?} for pricing; using fallback $1/$4 per 1M tokens"
-                    );
-                    (1.0, 4.0)
-                }
-            };
-            cost += d["input_tokens"].as_i64().unwrap_or(0) as f64 / 1_000_000.0 * pin;
-            cost += d["output_tokens"].as_i64().unwrap_or(0) as f64 / 1_000_000.0 * pout;
+            cost += model_cost(
+                model,
+                d["input_tokens"].as_i64().unwrap_or(0),
+                d["output_tokens"].as_i64().unwrap_or(0),
+            );
         }
         Ok(json!({
             "enabled": true,
@@ -669,7 +752,7 @@ impl Usage {
                 "SELECT COALESCE(SUM(count), 0) FROM api_events WHERE operation IN ('search', 'search_batch') {pf}"
             ),
         )?;
-        let (useful, not_useful) = Self::feedback_counts(&c, pf)?;
+        let (useful, not_useful) = Self::feedback_counts(&c, &pf)?;
         let e = Self::one(
             &c,
             &format!(
@@ -919,11 +1002,31 @@ fn ratio(a: i64, b: i64) -> f64 {
     }
 }
 
+/// Removes the questions that are older than `days`.
+fn purge_asks(c: &Connection, days: u64) -> rusqlite::Result<()> {
+    let first: Option<i64> = c.query_row(
+        "SELECT MIN(id) FROM asks WHERE ts >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)",
+        [format!("-{days} days")],
+        |r| r.get(0),
+    )?;
+    let first = first.unwrap_or(i64::MAX);
+    c.execute("DELETE FROM ask_results WHERE ask_id < ?", [first])?;
+    c.execute("DELETE FROM asks WHERE id < ?", [first])?;
+    Ok(())
+}
+
 /// The writer: each batch is one transaction. A flush answers after the
 /// commit of the rows before it.
-fn writer(mut c: Connection, mut rx: mpsc::Receiver<Cmd>) {
+fn writer(mut c: Connection, mut rx: mpsc::Receiver<Cmd>, history_days: u64) {
     let mut batch = Vec::with_capacity(BATCH_MAX);
+    let mut purged: Option<Instant> = None;
     while let Some(first) = rx.blocking_recv() {
+        if purged.is_none_or(|t| t.elapsed() >= PURGE_EACH) {
+            purged = Some(Instant::now());
+            if let Err(e) = purge_asks(&c, history_days) {
+                tracing::warn!(error = %e, "usage.db: cannot remove the old questions");
+            }
+        }
         batch.push(first);
         while batch.len() < BATCH_MAX {
             match rx.try_recv() {
