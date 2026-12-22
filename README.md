@@ -56,18 +56,21 @@ The first `docker compose up` builds the Rust server from `server/`. The build t
 ### Web UI
 
 The built-in UI at `/ui` provides:
-- **Dashboard** — memory stats, extraction metrics, server info
+- **Dashboard** — how many memories you have, where they come from, and how they are used
 - **Memories** — browse, search, filter, and manage memories with list+detail or grid view
   - Create, inline edit, pin/archive with undo, bulk actions (archive/delete/retag/re-source/merge)
   - Extraction trigger with dry-run preview and per-fact approve/reject
   - Tabbed detail panel: Overview (edit) | Lifecycle (origin, confidence, audit timeline, feedback history) | Links
   - Conflict resolution modal (Keep A/B/Merge/Defer with soft archive)
-- **Extractions** — extraction job stats and token usage
-- **API Keys** — configure authentication
-- **Health** — conflicts, problem queries (negative feedback), stale memories (retrieved but never useful), evidence strength badges
-- **Settings** — provider config, server info, theme toggle (dark/light/system), export and maintenance
+- **Extractions** — what the extracted facts became (stored, updated, or already known) and token usage
+- **Health** — conflicts, problem queries (negative feedback), stale memories (retrieved but never useful), extraction and search quality
+- **Performance** — response time, traffic, memory and errors over time, and the slowest routes
+- **API keys** — the key of this browser, and key management for an admin key
+- **Settings** — extraction provider, server info, color theme and export
 
-No build step — vanilla JS + CSS served directly from `webui/`.
+Press `/` to search from each page. The theme buttons (system, dark, light) are at the bottom of the menu. The pages work on a phone.
+
+No build step — vanilla JS + CSS served directly from `webui/`. The design rules are in `docs/decisions/2026-12-22-web-ui-visual-design.md`, and `tests/test_web_ui.py` checks them.
 
 ---
 
@@ -1634,8 +1637,11 @@ memories/
     install-cron.sh       # Cron job installer
   webui/
     index.html            # Memory browser entry page (/ui)
-    styles.css            # UI styling
-    app.js                # Browser-side pagination/filter logic
+    styles.css            # Design tokens and UI styling
+    app.js                # Pages, routing and API calls
+    components.js         # Shared parts (figures, sections, badges, modals)
+    icons.js              # Icons (inline SVG)
+    utils.js              # DOM helper, dates and numbers
   integrations/
     claude-code/
       install.sh          # Auto-detect installer (Claude/Codex/OpenCode/Cursor/OpenClaw)

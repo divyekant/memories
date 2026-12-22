@@ -1,6 +1,11 @@
 """Tests for browser UI routes and static assets."""
 
+import json
 import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -50,7 +55,7 @@ def test_styles_contain_confidence_and_health_classes(client):
     assert ".feedback-btn" in css_response.text
     assert ".score-tooltip" in css_response.text
     assert ".conflict-card" in css_response.text
-    assert ".health-stat-grid" in css_response.text
+    assert ".figures" in css_response.text
 
 
 def test_health_nav_item_exists(client):
@@ -71,7 +76,7 @@ def test_dashboard_usage_supports_session_filter_and_keeps_unknown_sources_visib
     assert 'placeholder: "Session ID (optional)"' in js
     assert 'searchParams.set("session_id", sessionId)' in js
     assert '.filter(([s]) => s !== "(unknown)")' not in js
-    assert "Top Clients" in js
+    assert "Top clients" in js
     assert "Invocation" in js
 
 
@@ -108,7 +113,7 @@ def test_app_js_has_health_page_renderer(client):
     assert "/memory/conflicts" in text
     assert "/metrics/extraction-quality" in text or "extraction-quality" in text
     assert "/metrics/search-quality" in text or "search-quality" in text
-    assert "/metrics/failures" in text
+    assert "Failed extractions" in text
 
 
 def test_app_js_extractions_page_has_quality_badge(client):
@@ -128,12 +133,12 @@ def test_conflict_resolution_clears_metadata(client):
     assert js.count("metadata_patch") >= 3  # Keep A, Keep B, and Dismiss all clear it
 
 
-def test_failures_card_shows_admin_fallback(client):
-    """Failures stat card should show 'Admin only' when request is rejected, not '0'."""
+def test_failures_figure_shows_admin_fallback(client):
+    """Without an admin key, 'Failed extractions' says so and does not show 0."""
     js = client.get("/ui/static/app.js").text
-    # failures starts as null (not []), and null triggers the admin-only fallback
-    assert "let failures = null" in js
-    assert 'failures != null' in js  # conditional check before rendering count
+    page = js[js.index('registerPage("health"'):]
+    assert page.count('figure("Failed extractions"') == 2  # with totals, and without
+    assert 'figure("Failed extractions", none(), "admin key needed")' in page
 
 
 def test_links_include_incoming(client):
@@ -161,7 +166,8 @@ def test_create_memory_styles(client):
     """CSS should include create button and empty state styles."""
     resp = client.get("/ui/static/styles.css")
     css = resp.text
-    assert ".create-memory-btn" in css
+    assert ".btn-primary" in css
+    assert ".empty-state" in css
 
 
 def test_components_js_exports(client):
@@ -381,3 +387,154 @@ def test_audit_action_colors_complete(client):
     for action in ["memory.deleted", "extract", "snapshot.created", "feedback.retracted",
                     "memory.missed", "memory.consolidated", "memory.pruned"]:
         assert action in js, f"Missing audit action color: {action}"
+
+
+# -- Visual design rules (docs/decisions/2026-12-22-web-ui-visual-design.md) --
+
+
+UI_MODULES = ("app.js", "components.js", "utils.js", "icons.js")
+
+
+def _hex_rgb(value):
+    value = value.strip().lstrip("#")
+    if len(value) == 3:
+        value = "".join(c * 2 for c in value)
+    return tuple(int(value[i : i + 2], 16) for i in (0, 2, 4))
+
+
+def _tokens(css, selector):
+    """The custom properties of one theme block, with the values as written."""
+    block = re.search(re.escape(selector) + r"\s*\{(.*?)\n\}", css, re.DOTALL).group(1)
+    return dict(re.findall(r"(--[\w-]+):\s*([^;]+);", block))
+
+
+def _resolve(tokens, name):
+    """RGB of a token: a hex value, var(--x), or color-mix() with white or black."""
+    value = tokens[name]
+    if value.startswith("#"):
+        return _hex_rgb(value)
+    if var := re.fullmatch(r"var\((--[\w-]+)\)", value):
+        return _resolve(tokens, var.group(1))
+    mix = re.fullmatch(r"color-mix\(in srgb, var\((--[\w-]+)\) (\d+)%, (white|black)\)", value)
+    base, share, other = _resolve(tokens, mix.group(1)), int(mix.group(2)) / 100, mix.group(3)
+    end = 255 if other == "white" else 0
+    return tuple(c * share + end * (1 - share) for c in base)
+
+
+def _contrast(a, b):
+    def luminance(rgb):
+        r, g, b = (
+            c / 255 / 12.92 if c / 255 <= 0.03928 else ((c / 255 + 0.055) / 1.055) ** 2.4
+            for c in rgb
+        )
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    light, dark = sorted((luminance(a), luminance(b)), reverse=True)
+    return (light + 0.05) / (dark + 0.05)
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_text_colors_have_enough_contrast(client, theme):
+    css = client.get("/ui/static/styles.css").text
+    tokens = _tokens(css, ":root")
+    if theme == "light":
+        tokens |= _tokens(css, '[data-theme="light"]')
+    texts = ["--color-text", "--color-text-muted", "--color-text-faint"] + [
+        f"--color-{name}-text" for name in ("primary", "success", "warning", "error", "info")
+    ]
+    for surface in ("--color-bg", "--color-bg-elevated", "--color-bg-surface"):
+        for text in texts:
+            ratio = _contrast(_resolve(tokens, text), _resolve(tokens, surface))
+            assert ratio >= 4.5, f"{theme}: {text} on {surface} is {ratio:.2f}"
+    on_gold = _contrast(_resolve(tokens, "--color-on-primary"), _resolve(tokens, "--color-primary"))
+    assert on_gold >= 4.5
+
+
+def test_each_theme_has_at_most_12_colors(client):
+    css = client.get("/ui/static/styles.css").text
+    dark = _tokens(css, ":root")
+    light = dark | _tokens(css, '[data-theme="light"]')
+    for tokens in (dark, light):
+        colors = {v.lower() for k, v in tokens.items() if v.startswith("#")}
+        assert len(colors) <= 12, sorted(colors)
+
+
+def test_brand_fonts_load(client):
+    html = client.get("/ui").text
+    link = re.search(r"https://fonts\.googleapis\.com/css2[^\"]+", html).group(0)
+    assert "family=Inter" in link
+    assert "family=Philosopher" in link
+    assert "Philosopher" in client.get("/ui/static/styles.css").text
+
+
+def test_no_small_text_and_no_capital_labels(client):
+    css = client.get("/ui/static/styles.css").text
+    assert "text-transform: uppercase" not in css
+    sizes = re.findall(r"(?:font-size|--text-[\w-]+):\s*([\d.]+)(px|rem)", css)
+    assert sizes
+    for value, unit in sizes:
+        px = float(value) * (16 if unit == "rem" else 1)
+        assert px >= 12.8, f"{value}{unit} is too small"
+
+
+def test_colors_come_from_the_tokens(client):
+    css = client.get("/ui/static/styles.css").text
+    rules = css[css.index("/* -- Base") :]
+    assert not re.findall(r"#[0-9a-fA-F]{3,8}\b|rgba?\(", rules)
+
+
+@pytest.mark.parametrize("name", UI_MODULES)
+def test_icons_are_drawings_and_not_glyphs(client, name):
+    response = client.get(f"/ui/static/{name}")
+    assert response.status_code == 200
+    # Arrows, symbols, dingbats and emoji, as characters or as \\u escapes.
+    glyphs = re.findall(r"[\u2190-\u21ff\u2300-\u27bf\U0001f000-\U0001faff]", response.text)
+    escapes = re.findall(r"\\u(?:2[1-7][0-9a-fA-F]{2}|[dD]8[0-9a-fA-F]{2})", response.text)
+    assert not glyphs and not escapes
+
+
+def test_modules_load_with_one_version(client):
+    """A proxy can keep an old file. Each import has the same ?v= as the page."""
+    html = client.get("/ui").text
+    versions = set(re.findall(r"/ui/static/[\w.]+\?v=(\d+)", html))
+    for name in UI_MODULES:
+        source = client.get(f"/ui/static/{name}").text
+        imports = re.findall(r'from "\./([\w.]+)(?:\?v=(\d+))?"', source)
+        versions |= {version for _, version in imports}
+    assert len(versions) == 1 and "" not in versions
+
+
+def test_no_browser_dialogs(client):
+    js = client.get("/ui/static/app.js").text
+    assert not re.search(r"(?<![\w.])(?:confirm|alert|prompt)\(", js)
+
+
+def test_extraction_poll_does_not_read_the_cache(client):
+    """The first job reply is "queued". A cached copy of it would hide the result."""
+    js = client.get("/ui/static/app.js").text
+    poll = js[js.index("async function pollJob") :][:600]
+    assert poll.index("invalidateCache(") < poll.index("await api(")
+
+
+def test_index_rebuild_is_not_offered(client):
+    """POST /index/build does no work in v6, and replaced the whole store in v5."""
+    assert "/index/build" not in client.get("/ui/static/app.js").text
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_boolean_attributes(tmp_path):
+    """h() sets a true attribute as present, and leaves false and null out."""
+    utils = Path(__file__).resolve().parent.parent / "webui" / "utils.js"
+    module = tmp_path / "utils.mjs"
+    module.write_text(utils.read_text())
+    script = tmp_path / "check.mjs"
+    script.write_text(
+        """
+        globalThis.Node = class {};
+        globalThis.document = { createElement: () => ({ set: {}, setAttribute(k, v) { this.set[k] = v; } }) };
+        const { h } = await import("./utils.mjs");
+        console.log(JSON.stringify(h("button", { disabled: false, checked: true, title: null, value: 0 }).set));
+        """
+    )
+    out = subprocess.run(["node", str(script)], capture_output=True, text=True, check=True, timeout=30)
+    assert json.loads(out.stdout) == {"checked": "", "value": 0}

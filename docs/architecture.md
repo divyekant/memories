@@ -290,7 +290,7 @@ This keeps steady-state usage near baseline while allowing occasional burst capa
 ### Runtime
 
 - Docker container runs as non-root user (`memories`)
-- Web UI stores API key in `sessionStorage` (cleared on tab close) rather than `localStorage`
+- Web UI stores the API key in `localStorage` of the browser. **Remove** on the API keys page deletes it
 - Hook scripts use `jq -nc` for safe JSON construction (no shell interpolation)
 - OAuth callback server has explicit timeout (120s)
 - Credential files written with `0600` permissions, parent directories with `0700`

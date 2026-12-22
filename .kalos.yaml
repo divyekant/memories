@@ -51,8 +51,8 @@ brands:
         background_elevated: "#111111"
         text: "#e5e5e5"
         text_muted: "#a3a3a3"
-        text_faint: "#666666"
-        border: "rgba(212,175,55,0.15)"
+        text_faint: "#8c8c8c"
+        border: "rgba(255,255,255,0.09)"
         accent_border: "rgba(212,175,55,0.15)"
       typography:
         font_family: "Inter, system-ui, sans-serif"
@@ -64,8 +64,8 @@ brands:
         background: "#FAF9F6"
         background_elevated: "#FFFEF9"
         text: "#2C2418"
-        text_muted: "#7A7060"
-        text_faint: "#A69E90"
+        text_muted: "#655C4D"
+        text_faint: "#71695B"
         border: "#E8E2D6"
         accent_border: "rgba(184,150,15,0.18)"
       typography:

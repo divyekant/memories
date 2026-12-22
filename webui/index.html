@@ -2,13 +2,15 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>Memories</title>
   <link rel="icon" type="image/svg+xml" href="/ui/static/favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/ui/static/styles.css">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Philosopher:wght@400;700&display=swap" rel="stylesheet">
+  <!-- Increase v here and in the imports of app.js and components.js when a file changes.
+       A proxy (for example Cloudflare) can keep the old .css and .js files for hours. -->
+  <link rel="stylesheet" href="/ui/static/styles.css?v=8">
   <script>
     // Immediate theme application to prevent flash of wrong theme
     (function() {
@@ -26,48 +28,52 @@
   </script>
 </head>
 <body>
+  <a class="skip-link" href="#content">Skip to content</a>
   <div id="app" class="app-layout">
 
     <!-- Sidebar -->
-    <aside class="sidebar">
-      <div class="sidebar-logo">Memories</div>
+    <aside class="sidebar" id="sidebar">
+      <a class="sidebar-logo" href="#/dashboard">
+        <img src="/ui/static/favicon.svg" alt="" width="28" height="28">
+        <span>Memories</span>
+      </a>
 
-      <nav class="sidebar-nav">
+      <nav class="sidebar-nav" aria-label="Main">
         <a href="#/dashboard" class="nav-item" data-page="dashboard">
-          <span class="nav-icon">&#9670;</span>
+          <span class="nav-icon" data-icon="dashboard"></span>
           <span class="nav-label">Dashboard</span>
         </a>
         <a href="#/memories" class="nav-item" data-page="memories">
-          <span class="nav-icon">&#9672;</span>
+          <span class="nav-icon" data-icon="memories"></span>
           <span class="nav-label">Memories</span>
         </a>
         <a href="#/extractions" class="nav-item" data-page="extractions">
-          <span class="nav-icon">&#8645;</span>
+          <span class="nav-icon" data-icon="extractions"></span>
           <span class="nav-label">Extractions</span>
         </a>
-        <a href="#/keys" class="nav-item" data-page="keys">
-          <span class="nav-icon">&#9919;</span>
-          <span class="nav-label">API Keys</span>
-        </a>
-        <a href="#/health" class="nav-item" data-page="health">
-          <span class="nav-icon">&#9829;</span>
+        <a href="#/health" class="nav-item nav-item--group" data-page="health">
+          <span class="nav-icon" data-icon="health"></span>
           <span class="nav-label">Health</span>
         </a>
         <a href="#/performance" class="nav-item" data-page="performance">
-          <span class="nav-icon">&#8776;</span>
+          <span class="nav-icon" data-icon="performance"></span>
           <span class="nav-label">Performance</span>
         </a>
+        <a href="#/keys" class="nav-item nav-item--group" data-page="keys">
+          <span class="nav-icon" data-icon="key"></span>
+          <span class="nav-label">API keys</span>
+        </a>
         <a href="#/settings" class="nav-item" data-page="settings">
-          <span class="nav-icon">&#9881;</span>
+          <span class="nav-icon" data-icon="settings"></span>
           <span class="nav-label">Settings</span>
         </a>
       </nav>
 
       <div class="sidebar-footer">
-        <div class="theme-switcher">
-          <button class="theme-btn" data-theme-choice="system" title="Follow system preference">System</button>
-          <button class="theme-btn" data-theme-choice="dark" title="Dark theme">Dark</button>
-          <button class="theme-btn" data-theme-choice="light" title="Light theme">Light</button>
+        <div class="theme-switcher" role="group" aria-label="Color theme">
+          <button class="theme-btn" data-theme-choice="system" title="Follow the system theme" aria-label="Follow the system theme"><span data-icon="system"></span></button>
+          <button class="theme-btn" data-theme-choice="dark" title="Dark theme" aria-label="Dark theme"><span data-icon="moon"></span></button>
+          <button class="theme-btn" data-theme-choice="light" title="Light theme" aria-label="Light theme"><span data-icon="sun"></span></button>
         </div>
         <div id="sidebarVersion" class="sidebar-version"></div>
       </div>
@@ -81,28 +87,31 @@
 
       <!-- Topbar -->
       <header class="topbar">
-        <button id="menuBtn" class="menu-btn" aria-label="Menu">&#9776;</button>
+        <button id="menuBtn" class="menu-btn" aria-label="Menu" aria-controls="sidebar"><span data-icon="menu"></span></button>
         <h1 id="pageTitle" class="topbar-title">Dashboard</h1>
-        <div class="topbar-actions">
-          <span id="apiKeyStatus" class="topbar-key-status" title="API key status">No key</span>
-          <input id="globalSearch" type="search" class="topbar-search" placeholder="Search...">
-        </div>
+        <div id="pageActions" class="topbar-page-actions"></div>
+        <label class="topbar-search-wrap">
+          <span data-icon="search"></span>
+          <input id="globalSearch" type="search" class="topbar-search" placeholder="Search memories" aria-label="Search memories">
+          <kbd>/</kbd>
+        </label>
+        <a id="apiKeyStatus" class="topbar-key-status" href="#/keys">No key</a>
       </header>
 
       <!-- Content -->
-      <div id="content" class="content-area"></div>
+      <main id="content" class="content-area" tabindex="-1"></main>
 
     </div>
   </div>
 
   <!-- Modal overlay -->
   <div id="modalOverlay" class="modal-overlay" hidden>
-    <div id="modalContent" class="modal-content"></div>
+    <div id="modalContent" class="modal-content" role="dialog" aria-modal="true" tabindex="-1"></div>
   </div>
 
   <!-- Toast container -->
-  <div id="toastContainer" class="toast-container"></div>
+  <div id="toastContainer" class="toast-container" role="status" aria-live="polite"></div>
 
-  <script src="/ui/static/app.js" type="module"></script>
+  <script src="/ui/static/app.js?v=8" type="module"></script>
 </body>
 </html>

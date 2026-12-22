@@ -5,11 +5,13 @@
 
 /**
  * Minimal DOM element factory.
+ * A boolean attribute follows the HTML rule: true sets it, false leaves it out.
  */
 export function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
   if (attrs) {
     for (const [key, val] of Object.entries(attrs)) {
+      if (val == null || val === false) continue;
       if (key === "className") {
         el.className = val;
       } else if (key === "style" && typeof val === "object") {
@@ -23,12 +25,12 @@ export function h(tag, attrs, ...children) {
           el.dataset[dk] = dv;
         }
       } else {
-        el.setAttribute(key, val);
+        el.setAttribute(key, val === true ? "" : val);
       }
     }
   }
   for (const child of children) {
-    if (child == null) continue;
+    if (child == null || child === false) continue;
     if (typeof child === "string" || typeof child === "number") {
       el.appendChild(document.createTextNode(String(child)));
     } else if (child instanceof Node) {
@@ -39,13 +41,25 @@ export function h(tag, attrs, ...children) {
 }
 
 /**
- * Format large numbers compactly: 1234 -> "1.2K", 1500000 -> "1.5M"
+ * Format large numbers compactly: 1234 -> "1,234", 12345 -> "12.3K", 1500000 -> "1.5M"
  */
 export function formatNumber(n) {
   if (n == null) return "0";
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1).replace(/\.0$/, "") + "M";
-  if (n >= 1_000) return (n / 1_000).toFixed(1).replace(/\.0$/, "") + "K";
-  return String(n);
+  if (n >= 10_000) return (n / 1_000).toFixed(1).replace(/\.0$/, "") + "K";
+  return n.toLocaleString();
+}
+
+/**
+ * Human-readable file size: 0 -> "0 KB", 1536 -> "1.5 KB", 5e8 -> "476.8 MB"
+ */
+export function formatBytes(bytes) {
+  if (bytes == null) return "Not available";
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = bytes / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(1).replace(/\.0$/, "")} ${units[i]}`;
 }
 
 /**
@@ -71,12 +85,18 @@ export function timeAgo(dateStr) {
 }
 
 /**
- * Escape a string for safe insertion as innerHTML.
+ * Text with `code` spans as DOM nodes. No other markup is read.
  */
-export function escHtml(str) {
-  const d = document.createElement("div");
-  d.textContent = str;
-  return d.innerHTML;
+export function richText(text) {
+  const frag = document.createDocumentFragment();
+  (text || "").split(/(`[^`\n]+`)/).forEach((part) => {
+    if (part.length > 2 && part.startsWith("`") && part.endsWith("`")) {
+      frag.appendChild(h("code", null, part.slice(1, -1)));
+    } else if (part) {
+      frag.appendChild(document.createTextNode(part));
+    }
+  });
+  return frag;
 }
 
 /**
@@ -94,11 +114,11 @@ export function confidenceColor(value) {
 export function confidenceBar(value, size = "sm") {
   const color = confidenceColor(value);
   const pct = Math.round(value * 100);
-  return h("span", { className: "confidence-bar" },
+  return h("span", { className: "confidence-bar", title: `Confidence ${pct}%` },
     h("span", { className: `confidence-bar-track confidence-bar-track--${size}` },
       h("span", { className: `confidence-bar-fill bg-${color}`, style: { width: `${pct}%` } })
     ),
-    h("span", { className: `confidence-bar-label color-${color}` }, size === "sm" ? String(pct) : `${pct}%`)
+    h("span", { className: "confidence-bar-label" }, `${pct}%`)
   );
 }
 
@@ -107,10 +127,10 @@ export function confidenceBar(value, size = "sm") {
  */
 export function linkTypeColor(type) {
   const map = {
-    reinforces: "var(--color-primary)",
-    related_to: "var(--color-info)",
-    supersedes: "var(--color-warning)",
-    blocked_by: "var(--color-error)",
+    reinforces: "var(--color-primary-text)",
+    related_to: "var(--color-info-text)",
+    supersedes: "var(--color-warning-text)",
+    blocked_by: "var(--color-error-text)",
     caused_by: "var(--color-text-muted)",
   };
   return map[type] || "var(--color-text-faint)";
