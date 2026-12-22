@@ -82,6 +82,8 @@ services:
       - USAGE_TRACKING=${USAGE_TRACKING:-}
       # Audit log (opt-in)
       - AUDIT_LOG=${AUDIT_LOG:-false}
+      # Days to keep the changes and the texts of deleted memories, for the undo. 0 turns it off.
+      - HISTORY_DAYS=${HISTORY_DAYS:-30}
       # Scheduled maintenance (needs EXTRACT_PROVIDER). Runs the conflict queue.
       # The prune (archives, does not delete) and the consolidation are opt-in.
       - MAINTENANCE_ENABLED=${MAINTENANCE_ENABLED:-false}

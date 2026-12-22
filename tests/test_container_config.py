@@ -121,3 +121,9 @@ def test_compose_rotates_container_logs() -> None:
         active = [line for line in services.splitlines() if not line.lstrip().startswith("#")]
         restarts = sum("restart: unless-stopped" in line for line in active)
         assert sum("logging: *logging" in line for line in active) == restarts, compose_file
+
+
+def test_compose_passes_history_days() -> None:
+    # HISTORY_DAYS=0 in .env turns off the texts of deleted memories.
+    for compose_file in SERVER_COMPOSE_FILES:
+        assert "- HISTORY_DAYS=${HISTORY_DAYS:-30}" in _read(compose_file), compose_file

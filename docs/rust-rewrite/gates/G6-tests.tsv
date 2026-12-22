@@ -574,6 +574,7 @@ test_container_config.py::test_compose_sets_memory_and_allocator_guardrails	tool
 test_container_config.py::test_compose_supports_extraction_env_passthrough	tool			tests a tool that stays after the cutover
 test_container_config.py::test_compose_gives_the_server_time_to_finish_jobs_at_stop	tool			tests a tool that stays after the cutover
 test_container_config.py::test_compose_rotates_container_logs	tool			tests a tool that stays after the cutover
+test_container_config.py::test_compose_passes_history_days	tool			tests a tool that stays after the cutover
 test_deferred_persist.py::test_many_writes_make_few_saves	internals			calls Python code with no HTTP request: memory_engine.py
 test_deferred_persist.py::test_close_writes_pending_work	internals			calls Python code with no HTTP request: memory_engine.py
 test_deferred_persist.py::test_backup_includes_pending_writes	internals			calls Python code with no HTTP request: memory_engine.py

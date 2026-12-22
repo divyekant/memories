@@ -6,7 +6,7 @@ Works with **Claude Code**, **Claude Desktop**, **Claude Chat**, **Codex**, **Op
 
 **v6.0.0 runs a Rust server.** It has the same HTTP API as the Python server v5, with about 3x faster search under load and a quarter of the memory. Clients do not change. See [the 6.0.0 notes](CHANGELOG.md) and [the upgrade and rollback runbook](docs/rust-rewrite/cutover-runbook.md).
 
-**Key capabilities (v7.0.1):**
+**Key capabilities (v7.1.0):**
 - **Hybrid search** — BM25 + vector + recency + feedback + confidence + graph (6-signal RRF fusion with PPR-scored graph expansion)
 - **Write doctrine** — corrections supersede instead of being dropped: a colliding write replaces the similar memory and archives the old version with a supersedes link (`on_duplicate: supersede|skip|add`); agents update facts via `memory_update`
 - **Secret redaction** — credential-shaped content (API keys, JWTs, tokens, URL credentials) is redacted before any extraction LLM call or storage, with a context guard that spares placeholders and localhost DSNs
@@ -1171,6 +1171,7 @@ The Rust server reads the variables of the v5 Python server, with the same names
 | `METRICS_LATENCY_SAMPLES` | `200` | Per-route latency sample window for `/metrics` percentiles |
 | `METRICS_TREND_SAMPLES` | `120` | Memory trend sample window exposed by `/metrics` |
 | `AUDIT_LOG` | `false` | `true` writes the audit trail to `$DATA_DIR/audit.db` |
+| `HISTORY_DAYS` | `30` | Days to keep the changes in `$DATA_DIR/changes.db`, with the texts of deleted memories, for the undo. `0` turns it off |
 | `USAGE_TRACKING` | (off) | Opt-in usage analytics in `$DATA_DIR/usage.db` |
 | `MAINTENANCE_ENABLED` | `false` | Scheduled maintenance (needs an extraction provider). Runs the conflict queue each day |
 | `MAINTENANCE_PRUNE` | `false` | With `MAINTENANCE_ENABLED`: each week, archive details that are older than 60 days and that no search returned. A prune does not delete |
