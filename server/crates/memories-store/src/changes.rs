@@ -56,7 +56,7 @@ const COLUMNS: &str = "id, strftime('%Y-%m-%dT%H:%M:%fZ', ts / 1000.0, 'unixepoc
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Change {
     /// `added`, `replaced`, `edited`, `archived`, `restored`, `deleted`,
-    /// `moved`, `category`, `pinned` or `unpinned`.
+    /// `moved`, `category`, `pinned`, `unpinned` or `redone`.
     pub kind: &'static str,
     /// The memories after the write.
     pub ids: Vec<i64>,
@@ -110,6 +110,15 @@ impl StoredChange {
                 "deleted" => self.record.is_some(),
                 _ => false,
             }
+    }
+
+    /// True if `POST /changes/{id}/redo` can do this write again.
+    pub fn can_redo(&self) -> bool {
+        self.undone.is_some()
+            && matches!(
+                self.kind.as_str(),
+                "replaced" | "edited" | "moved" | "archived"
+            )
     }
 
     pub fn to_json(&self) -> Value {
@@ -392,9 +401,12 @@ impl ChangeLog {
         rows.collect()
     }
 
-    pub fn mark_undone(&self, id: i64) -> Result<()> {
-        self.conn()
-            .execute("UPDATE changes SET undone = ? WHERE id = ?", [now_ms(), id])?;
+    /// `undone: false` after a redo.
+    pub fn mark_undone(&self, id: i64, undone: bool) -> Result<()> {
+        self.conn().execute(
+            "UPDATE changes SET undone = ? WHERE id = ?",
+            params![undone.then(now_ms), id],
+        )?;
         Ok(())
     }
 
@@ -593,9 +605,12 @@ mod tests {
             .0
             .remove(0);
         assert!(row.can_undo());
-        log.mark_undone(row.id).unwrap();
+        assert!(!row.can_redo());
+        log.mark_undone(row.id, true).unwrap();
         let row = log.get(row.id).unwrap().unwrap();
-        assert!(!row.can_undo() && row.undone.is_some());
+        assert!(!row.can_undo() && row.can_redo() && row.undone.is_some());
         assert_eq!(row.to_json()["can_undo"], false);
+        log.mark_undone(row.id, false).unwrap();
+        assert!(log.get(row.id).unwrap().unwrap().can_undo());
     }
 }

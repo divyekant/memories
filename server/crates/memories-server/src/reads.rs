@@ -865,6 +865,8 @@ pub async fn conflicts(
     let mut errors = Vec::new();
     let limit = query_int(&q, "limit", 50, i64::MIN, None, &mut errors).clamp(1, 500);
     let offset = query_int(&q, "offset", 0, i64::MIN, None, &mut errors).max(0) as u64;
+    // `deferred=true` (Rust only): the conflicts that a person put aside.
+    let deferred = query_bool(&q, "deferred", &mut errors).unwrap_or(false);
     check(errors)?;
     let rd = reader(&state)?;
     // `conflicts_with` is present and not null. Archived, deferred and
@@ -884,7 +886,7 @@ pub async fn conflicts(
             rd.engine.overlay(&mut r);
             if r.field("conflicts_with").is_none_or(|v| v.is_null())
                 || truthy(&r, "archived")
-                || truthy(&r, "deferred")
+                || truthy(&r, "deferred") != deferred
                 || (auth.prefixes.is_some() && !auth.can_read(source_of(&r)))
             {
                 continue;

@@ -12,6 +12,7 @@ use memories_store::changes::{Change, ChangeLog, StoredChange};
 use memories_types::Record;
 use serde_json::{Map, Value, json};
 
+use super::bulk::push_link;
 use super::{
     NewMemory, Patch, Result, WriteError, Writer, avgdl, doc_len, now, source_of, text_of,
 };
@@ -308,7 +309,7 @@ impl Writer {
             return Err(WriteError::Invalid("This change cannot be undone".into()));
         }
         let ids = actor::quiet(self.undo_steps(change, keep_both, trusted)).await?;
-        h.mark_undone(change.id).map_err(state_error)?;
+        h.mark_undone(change.id, true).map_err(state_error)?;
         let text = match self.record(ids[0]).await? {
             Some(r) => (source_of(&r), text_of(&r)),
             None => (change.source.clone(), None),
@@ -322,6 +323,105 @@ impl Writer {
             ..Change::default()
         }]);
         Ok(json!({"id": change.id, "undone": true, "memory_ids": ids}))
+    }
+
+    /// Does an undone write again: the Undo of "Put it back". A deleted memory
+    /// that came back is not deleted again.
+    pub async fn redo(
+        &self,
+        change: &StoredChange,
+        trusted: Option<&TrustedAuthorship>,
+    ) -> Result<Value> {
+        let _g = self.lock.lock().await;
+        let Some(h) = &self.history else {
+            return Err(WriteError::Invalid("the history is off".into()));
+        };
+        let now = h.get(change.id).map_err(state_error)?;
+        if !now.is_some_and(|c| c.can_redo()) {
+            return Err(WriteError::Invalid(
+                "This change cannot be done again".into(),
+            ));
+        }
+        actor::quiet(self.redo_steps(change, trusted)).await?;
+        h.mark_undone(change.id, false).map_err(state_error)?;
+        self.note(vec![Change {
+            kind: "redone",
+            ids: change.ids.clone(),
+            old_ids: change.old_ids.clone(),
+            source: change.source.clone(),
+            new_text: change.new_text.clone(),
+            ..Change::default()
+        }]);
+        Ok(json!({"id": change.id, "undone": false, "memory_ids": change.ids}))
+    }
+
+    async fn redo_steps(
+        &self,
+        change: &StoredChange,
+        trusted: Option<&TrustedAuthorship>,
+    ) -> Result<()> {
+        let id = change.ids.first().copied().unwrap_or(-1);
+        let again = || WriteError::Invalid("The memory changed again after this change".into());
+        let same = |now: Option<String>, then: &Option<String>| now.is_none() || now == *then;
+        let patch = match change.kind.as_str() {
+            "replaced" => return self.redo_replace(change).await,
+            "edited" => {
+                let now = self.record(id).await?.as_ref().and_then(text_of);
+                if !same(now, &change.old_text) {
+                    return Err(again());
+                }
+                Patch {
+                    text: change.new_text.clone(),
+                    ..Patch::default()
+                }
+            }
+            "moved" => {
+                let now = self.record(id).await?.as_ref().map(source_of);
+                if !same(now, &change.old_value) {
+                    return Err(again());
+                }
+                Patch {
+                    source: change.new_value.clone(),
+                    ..Patch::default()
+                }
+            }
+            _ => Patch {
+                archived: Some(true),
+                ..Patch::default()
+            },
+        };
+        self.update_locked(id, patch, trusted, false).await?;
+        Ok(())
+    }
+
+    /// Makes the new memories active again, then archives the old ones.
+    async fn redo_replace(&self, change: &StoredChange) -> Result<()> {
+        let ids = |v: &[i64]| v.iter().map(|&i| i as u64).collect::<Vec<_>>();
+        let new = self.records(&ids(&change.ids)).await?;
+        if new.is_empty() {
+            return Err(WriteError::Invalid(
+                "The newer memory is not stored anymore".into(),
+            ));
+        }
+        for mut r in new {
+            // "Keep both" removed these links.
+            for &old in &change.old_ids {
+                let linked = r
+                    .links
+                    .iter()
+                    .flatten()
+                    .any(|l| l.link_type == "supersedes" && l.to_id == old);
+                if !linked && self.e().catalog().contains(old) {
+                    push_link(&mut r, old, "supersedes")?;
+                }
+            }
+            self.set_active(&r, true).await?;
+        }
+        for r in self.records(&ids(&change.old_ids)).await? {
+            self.set_active(&r, false).await?;
+        }
+        self.touch()?;
+        Ok(())
     }
 
     async fn undo_steps(

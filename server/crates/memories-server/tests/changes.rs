@@ -53,12 +53,22 @@ async fn a_change_is_listed_and_goes_back() {
     // One time only.
     let (s, _) = t.json("POST", &undo, ADMIN, json!({})).await;
     assert_eq!(s, StatusCode::CONFLICT);
+    // The Undo of the undo.
+    let redo = format!("/changes/{}/redo", edit["id"]);
+    let (s, v) = t.json("POST", &redo, ADMIN, json!({})).await;
+    assert_eq!((s, &v["undone"]), (StatusCode::OK, &json!(false)), "{v}");
+    let m = t.get(&path, ADMIN).await;
+    assert_eq!(m["text"], "The shop page loads in one second.");
+    let (s, _) = t.json("POST", &redo, ADMIN, json!({})).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, _) = t.json("POST", &undo, ADMIN, json!({})).await;
+    assert_eq!(s, StatusCode::OK);
     let (s, _) = t.json("POST", "/changes/9999/undo", ADMIN, json!({})).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     let (s, _) = t.json("POST", "/changes/x/undo", ADMIN, json!({})).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
 
-    // A deleted memory comes back with a new id.
+    // A deleted memory comes back.
     let (s, _) = t.json("DELETE", &path, ADMIN, Value::Null).await;
     assert_eq!(s, StatusCode::OK);
     let r = t.get("/changes?kind=deleted", ADMIN).await;
@@ -71,7 +81,9 @@ async fn a_change_is_listed_and_goes_back() {
     assert_eq!(m["text"], "The shop page loads in two seconds.");
     assert_eq!(m["source"], "codex/shop");
     let r = t.get("/audit?action=memory.change_undone", ADMIN).await;
-    assert_eq!(r["entries"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!(r["entries"].as_array().unwrap().len(), 3, "{r}");
+    let r = t.get("/audit?action=memory.change_redone", ADMIN).await;
+    assert_eq!(r["entries"].as_array().unwrap().len(), 1, "{r}");
     t.cleanup().await;
 }
 

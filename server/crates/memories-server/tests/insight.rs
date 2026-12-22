@@ -193,3 +193,24 @@ async fn a_duplicate_goes_to_the_archive() {
     assert_eq!((s, &r["sample"]), (StatusCode::OK, &json!([])));
     t.cleanup().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Qdrant server and the embedder: set QDRANT_TEST_URL"]
+async fn a_conflict_that_waits_has_its_own_list() {
+    let t = setup("deferred", 30).await;
+    let a = t.add("The shop closes at six.", "codex/shop").await;
+    let b = t.add("The shop closes at eight.", "codex/team").await;
+    patch(&t, b, json!({"metadata_patch": {"conflicts_with": a}})).await;
+    let open = |r: Value| r["conflicts"].as_array().unwrap().len();
+    assert_eq!(open(t.get("/memory/conflicts", ADMIN).await), 1);
+    assert_eq!(
+        open(t.get("/memory/conflicts?deferred=true", ADMIN).await),
+        0
+    );
+    patch(&t, b, json!({"metadata_patch": {"deferred": true}})).await;
+    assert_eq!(open(t.get("/memory/conflicts", ADMIN).await), 0);
+    let r = t.get("/memory/conflicts?deferred=true", ADMIN).await;
+    assert_eq!(r["conflicts"][0]["id"], b, "{r}");
+    assert_eq!(r["conflicts"][0]["conflicting_memory"]["id"], a);
+    t.cleanup().await;
+}

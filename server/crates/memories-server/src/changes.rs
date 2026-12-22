@@ -16,7 +16,7 @@ use axum::{
 };
 use memories_engine::rank::PyDateTime;
 use memories_engine::writes::{WriteError, Writer, source_of};
-use memories_store::changes::{ChangeFilter, ChangeLog};
+use memories_store::changes::{ChangeFilter, ChangeLog, StoredChange};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -32,6 +32,7 @@ pub fn routes(r: Router<Arc<AppState>>) -> Router<Arc<AppState>> {
     r.route("/changes", get(list))
         .route("/changes/projects", get(projects))
         .route("/changes/{change_id}/undo", post(undo))
+        .route("/changes/{change_id}/redo", post(redo))
 }
 
 type Q = Query<Vec<(String, String)>>;
@@ -215,43 +216,70 @@ async fn undo(
         }
     };
     checked(errors)?;
-    let missing = || err(StatusCode::NOT_FOUND, format!("Change {id} not found"));
-    let change = read(&state, move |h| h.get(id))
+    let (w, change) = writable(&state, &auth, id).await?;
+    let trusted = trusted(&auth, &headers);
+    let out = w.undo(&change, both, trusted.as_ref()).await;
+    answer(&state, &auth, &client, &change, "memory.change_undone", out).await
+}
+
+/// `POST /changes/{id}/redo`: does an undone write again.
+async fn redo(
+    State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthContext>,
+    client: Option<Extension<Client>>,
+    headers: HeaderMap,
+    Path(raw): Path<String>,
+) -> Reply {
+    let id = path_int("change_id", &raw).map_err(IntoResponse::into_response)?;
+    let (w, change) = writable(&state, &auth, id).await?;
+    let trusted = trusted(&auth, &headers);
+    let out = w.redo(&change, trusted.as_ref()).await;
+    answer(&state, &auth, &client, &change, "memory.change_redone", out).await
+}
+
+/// The change, if the key can write each source that it had or has now.
+async fn writable(
+    state: &Arc<AppState>,
+    auth: &AuthContext,
+    id: i64,
+) -> Result<(Arc<Writer>, StoredChange), Response> {
+    let change = read(state, move |h| h.get(id))
         .await?
         .flatten()
         .filter(|c| auth.can_read(&c.source))
-        .ok_or_else(missing)?;
-    require_write(&auth, &change.source)?;
-    let w = writer(&state)?;
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, format!("Change {id} not found")))?;
+    require_write(auth, &change.source)?;
+    let w = writer(state)?;
     for &m in change.ids.iter().chain(&change.old_ids) {
         // The memory can have another source now.
         match w.get(m).await {
-            Ok(r) => require_write(&auth, &source_of(&r))?,
+            Ok(r) => require_write(auth, &source_of(&r))?,
             Err(WriteError::NotFound(_)) => {}
             Err(e) => return Err(failed(e, false)),
         }
     }
-    if let (Some(s), "moved") = (&change.old_value, change.kind.as_str()) {
-        require_write(&auth, s)?;
+    if change.kind == "moved" {
+        for s in [&change.old_value, &change.new_value].into_iter().flatten() {
+            require_write(auth, s)?;
+        }
     }
-    let trusted = trusted(&auth, &headers);
-    let mut out = w
-        .undo(&change, both, trusted.as_ref())
-        .await
-        .map_err(|e| match e {
-            WriteError::Invalid(m) => err(StatusCode::CONFLICT, m),
-            e => failed(e, true),
-        })?;
+    Ok((w, change))
+}
+
+async fn answer(
+    state: &Arc<AppState>,
+    auth: &AuthContext,
+    client: &Option<Extension<Client>>,
+    change: &StoredChange,
+    action: &str,
+    out: Result<Value, WriteError>,
+) -> Reply {
+    let mut out = out.map_err(|e| match e {
+        WriteError::Invalid(m) => err(StatusCode::CONFLICT, m),
+        e => failed(e, true),
+    })?;
     let resource = out["memory_ids"][0].to_string();
-    audit(
-        &state,
-        &auth,
-        &client,
-        "memory.change_undone",
-        resource,
-        &change.source,
-    )
-    .await;
+    audit(state, auth, client, action, resource, &change.source).await;
     out["success"] = json!(true);
     Ok(Json(out))
 }

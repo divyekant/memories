@@ -142,15 +142,34 @@ async fn each_write_leaves_one_row_and_undo_takes_it_back() {
     let again = s.w.undo(&row, false, None).await;
     assert!(matches!(again, Err(WriteError::Invalid(_))), "{again:?}");
 
+    // Do it again, then take it back again.
+    let undone = s.rows().into_iter().find(|r| r.id == row.id).unwrap();
+    s.w.redo(&undone, None).await.unwrap();
+    assert!(s.archived(a).await && !s.archived(new).await);
+    assert_eq!(s.last("redone").ids, vec![new]);
+    let twice = s.w.redo(&undone, None).await;
+    assert!(matches!(twice, Err(WriteError::Invalid(_))), "{twice:?}");
+    s.w.undo(&row, false, None).await.unwrap();
+    assert!(!s.archived(a).await && s.archived(new).await);
+
     // Replace, then keep both.
     let r =
         s.w.supersede(a, "Deploys run at one.".into(), "", None, None)
             .await
             .unwrap();
     let both = r["new_id"].as_i64().unwrap();
-    s.w.undo(&s.last("replaced"), true, None).await.unwrap();
+    let kept = s.last("replaced");
+    s.w.undo(&kept, true, None).await.unwrap();
     assert!(!s.archived(a).await && !s.archived(both).await);
     assert!(s.w.get(both).await.unwrap().links.is_none());
+    s.w.redo(&kept, None).await.unwrap();
+    assert!(s.archived(a).await && !s.archived(both).await);
+    let links = s.w.get(both).await.unwrap().links.unwrap();
+    assert_eq!(
+        (links[0].to_id, links[0].link_type.as_str()),
+        (a, "supersedes")
+    );
+    s.w.undo(&kept, true, None).await.unwrap();
 
     // One row for each thing that an update changes.
     s.w.update_memory(
