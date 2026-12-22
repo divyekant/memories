@@ -21,10 +21,10 @@ Prometheus text format, version 0.0.4.
 `USAGE_TRACKING=true` turns the tracker on. If the tracker is off, the routes
 give the replies of the Python `NullTracker`.
 
-## Metrics history and the Performance page
+## Metrics history and the page Monitor
 
 The route `GET /metrics/history?hours=24` is new. It is admin only. The web
-UI page `#/performance` reads it with `GET /metrics`.
+UI page **Monitor** reads it with `GET /metrics`.
 
 - A background task writes one sample at each interval to `metrics.db` in
   `DATA_DIR`. A sample has one process row (RSS, peak in-flight requests,

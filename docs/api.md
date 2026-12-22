@@ -8,7 +8,7 @@ All endpoints accept/return JSON. Optional auth via `X-API-Key` header (enabled 
 
 ## Route index
 
-The v6 server serves 97 routes: the 95 routes of the Python server v5.19.0, and 2 new routes (`GET /metrics/prometheus` and `GET /metrics/history`). The sections after this index describe the most used routes in detail. Each route in this table needs `X-API-Key` when `API_KEY` is set, except the routes in the "Public" group.
+The server serves 107 routes: the 95 routes of the Python server v5.19.0, and 12 new routes ("new" in the table). The sections after this index describe the most used routes in detail. Each route in this table needs `X-API-Key` when `API_KEY` is set, except the routes in the "Public" group.
 
 | Group | Method and path | Purpose |
 |---|---|---|
@@ -36,6 +36,11 @@ The v6 server serves 97 routes: the 95 routes of the Python server v5.19.0, and 
 | Read | `GET /stats` | Index statistics. |
 | Read | `GET /memory/{memory_id}/links` | List the links of a memory. |
 | Read | `GET /memory/conflicts` | List the memories that conflict. |
+| Read | `GET /sources` | Each source with its count of active and archived memories (new). |
+| History | `GET /changes` | The changes of the memories, with the old text (new). |
+| History | `GET /changes/projects` | The changes in groups of one project (new). |
+| History | `POST /changes/{change_id}/undo` | Take one change back (new). |
+| History | `POST /changes/{change_id}/redo` | Do a change again after an undo (new). |
 | Write | `POST /memory/add` | Add a memory. |
 | Write | `POST /memory/add-batch` | Add memories. |
 | Write | `POST /memory/upsert` | Add or update a memory by key. |
@@ -72,6 +77,7 @@ The v6 server serves 97 routes: the 95 routes of the Python server v5.19.0, and 
 | Extraction | `GET /extraction/profiles/{*prefix}` | Get the profile of a prefix. |
 | Extraction | `PUT /extraction/profiles/{*prefix}` | Set the profile of a prefix. |
 | Extraction | `DELETE /extraction/profiles/{*prefix}` | Remove the profile of a prefix. |
+| Maintenance | `GET /maintenance/status` | The jobs that run each day, and the days of history (new). |
 | Maintenance | `POST /maintenance/consolidate` | Merge clusters with the LLM. `?dry_run=` (default `true`). Needs an extract provider (admin). |
 | Maintenance | `POST /maintenance/prune` | Prune stale memories. `?dry_run=` (default `true`) (admin). |
 | Maintenance | `POST /maintenance/enforce-policies` | Apply the retention policies (admin). |
@@ -101,6 +107,10 @@ The v6 server serves 97 routes: the 95 routes of the Python server v5.19.0, and 
 | Usage and metrics | `GET /metrics` | Request metrics as JSON. |
 | Usage and metrics | `GET /metrics/prometheus` | The same metrics in the Prometheus text format (new in v6). |
 | Usage and metrics | `GET /metrics/history?hours=24` | Stored metric samples (new in v6, admin). |
+| Usage and metrics | `GET /metrics/activity` | Searches, new memories and cost in equal steps of time (new, admin). |
+| Usage and metrics | `GET /metrics/clients` | Each tool with its last save, and if it is silent (new, admin). |
+| Usage and metrics | `GET /questions` | What the tools asked, and the memories that they got (new, admin). |
+| Usage and metrics | `GET /ratings` | The newest ratings of the search results (new, admin). |
 | Usage and metrics | `GET /metrics/search-quality` | Search quality. |
 | Usage and metrics | `GET /metrics/extraction-quality` | Extraction quality. |
 | Usage and metrics | `GET /metrics/quality-summary` | Quality summary. |
@@ -144,11 +154,43 @@ Usage analytics over a time period.
 
 **Query params:**
 - `period` (string, default `"7d"`): One of `today`, `7d`, `30d`, `all`
+- `hours` (int, 1 to 8760, optional): The last `hours`, in place of `period`. The routes `/metrics/search-quality`, `/metrics/extraction-quality`, `/metrics/graph-search` and `/metrics/temporal-search` have it too
 - `session_id` (string, optional): Restrict API operation totals to one attributed session
 
 Operation rows include totals grouped by source, client, session, and
 invocation. Callers can attach attribution with `X-Memories-Client`,
 `X-Memories-Session-Id`, and `X-Memories-Invocation`.
+
+---
+
+### GET /questions
+
+What the tools asked, the newest question first (admin). A hook asks the same question in many scopes at one time. These searches are one question. The server keeps the questions for `HISTORY_DAYS`, and only with `USAGE_TRACKING=true`.
+
+**Query params:** `since` (default 24 hours ago), `memory_id` (each question whose answer had this memory), `project`, `unanswered` (bool), `limit` (default 20, max 200), `offset`.
+
+**Response:**
+```json
+{
+  "enabled": true,
+  "questions": [
+    {"id": 7, "ts": "2026-12-21T18:04:05Z", "query": "Which port does the API use?", "project": "myapp",
+     "client": "codex", "session_id": "", "times": 3, "count": 1, "results": [{"memory_id": 42, "match_type": "hybrid"}]}
+  ],
+  "total": 12,
+  "unanswered": 1
+}
+```
+
+### GET /metrics/clients
+
+Each tool of the last 90 days (admin): `searches`, `conversations` and `by_hand` in the last `hours` (default 24), `last_seen`, `last_saved` and `silent`. A tool is silent when all these conditions are true:
+
+- It saved on 3 or more of the last 14 days.
+- It saved nothing for 48 hours.
+- The server had requests on 2 or more days after its last save.
+
+`GET /metrics/activity?hours=24&points=48` gives the searches, the new memories, the failed conversations and the cost in equal steps of time. `GET /ratings?hours=168&limit=20` gives the newest ratings of the search results.
 
 ---
 
@@ -210,6 +252,7 @@ Semantic or hybrid search over memories.
 | `hybrid` | bool | true | Use hybrid BM25+vector search (recommended) |
 | `vector_weight` | float | 0.7 | Weight for vector vs BM25 in hybrid mode |
 | `source_prefix` | string | null | Filter results to memories whose source starts with this prefix |
+| `source_prefixes` | string[] | null | The same with more than one prefix. Not with `source_prefix` |
 | `recency_weight` | float | 0.0 | Recency boost weight (0.0=off, 1.0=heavily favor recent). Hybrid mode only |
 | `recency_half_life_days` | float | 30.0 | Half-life in days for recency decay |
 | `feedback_weight` | float | 0.0 | Weight for feedback-based ranking (0=disabled) |
@@ -354,6 +397,10 @@ Fetch multiple memories by IDs.
 
 Delete a single memory by ID.
 
+**Query params:**
+- `force` (bool, default `false`): Delete a pinned memory too
+- `purge` (bool, default `false`): Keep no text of the memory in the history. Without it, the text stays in `changes.db` for `HISTORY_DAYS`, so that an undo can bring the memory back
+
 ### DELETE /memories?source=\<prefix\>
 
 Bulk delete all memories whose source starts with the given prefix. Single HTTP call replaces N individual deletes.
@@ -378,8 +425,10 @@ Delete multiple memories by IDs.
 
 **Request body:**
 ```json
-{"ids": [1, 2, 3]}
+{"ids": [1, 2, 3], "purge": false}
 ```
+
+`purge` works as in `DELETE /memory/{id}`.
 
 ### POST /memory/delete-by-source
 
@@ -455,6 +504,34 @@ Replace memory `{id}` with new text. The old version is **archived** (recoverabl
 {"text": "corrected fact", "source": "optional", "metadata": {}}
 ```
 
+### GET /changes
+
+What changed in the memories, the newest change first. The server keeps each change with the old text and the new text for `HISTORY_DAYS` (default 30) in `changes.db`. A scoped key gets only the changes of its sources.
+
+**Query params:**
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `since` | string | 24 hours ago | ISO 8601 time |
+| `kind` | list | all | `added`, `replaced`, `edited`, `moved`, `category`, `archived`, `restored`, `redone`, `deleted` |
+| `memory_id` | int | null | All changes of one memory |
+| `project` | string | null | The source after its first `/` |
+| `limit` | int | 50 | Page size (max 500) |
+| `offset` | int | 0 | Pagination offset |
+
+Each row has `id`, `ts` (milliseconds since 1970), `kind`, `memory_ids`, `old_ids`, `source`, `old_text`, `new_text`, `old_value` and `new_value` (the source or the category), `client`, `reason`, `count`, `can_undo` and `undone_at`. `counts` has the number of memories of each kind in this time. A write of more than 1,000 memories leaves one row with their number and no texts.
+
+With `HISTORY_DAYS=0`, the reply is `{"enabled": false, ...}` with no rows.
+
+`GET /changes/projects?since=&kind=&each=3` gives the same rows in groups of one project, the largest group first.
+
+### POST /changes/{id}/undo
+
+Take one change back. The body is `{}`, or `{"keep": "both"}` to keep the old memory and the new memory after a `replaced` change. The key must be able to write each source of the change. The reply is 409 if the memory changed again after this change.
+
+An undo of a delete makes the memory again with the same ID. Links from other memories do not come back.
+
+`POST /changes/{id}/redo` does the change again after an undo. After an undo of a delete, it replies 409.
+
 ### GET /memory/conflicts
 
 List memories flagged as conflicting with existing memories. Conflicts are detected during extraction when the AUDN pipeline identifies contradictory facts that may both be valid. Entries held for review (pinned losers, undated pairs) are annotated.
@@ -465,6 +542,7 @@ List memories flagged as conflicting with existing memories. Conflicts are detec
 |-------|------|---------|-------------|
 | `limit` | int | 50 | Page size (max 500) |
 | `offset` | int | 0 | Pagination offset |
+| `deferred` | bool | false | List the conflicts that a person put aside |
 
 **Response:**
 ```json
@@ -561,6 +639,14 @@ List memories with offset-based pagination and optional source prefix filter.
 | `offset` | int | 0 | - | Starting position |
 | `limit` | int | 20 | 5000 | Number of memories to return |
 | `source` | string | null | - | Source prefix filter (returns memories whose source starts with this value) |
+| `ids` | list | null | - | Only these IDs, for example `1,2,3` |
+| `project` | string | null | - | The source after its first `/` |
+| `tool` | string | null | - | The source before its first `/` |
+| `category` | string | null | - | `decision`, `learning` or `detail` |
+| `archived` | bool | null | - | Only archived memories, or only active memories |
+| `pinned` | bool | null | - | Only pinned memories, or only the other ones |
+| `order` | string | null | - | `new`, `old` or `used` (the most used first). Without it, the order is by ID |
+| `uses` | bool | false | - | Add `uses`, the count of the answers that had the memory in the last 30 days |
 
 **Response:**
 ```json
@@ -624,6 +710,7 @@ Find and optionally remove duplicate memories.
 |-------|------|---------|-------------|
 | `threshold` | float | 0.90 | Similarity threshold for duplicate detection |
 | `dry_run` | bool | true | Preview only; set false to actually remove |
+| `archive` | bool | false | Archive the duplicates and do not delete them. The undo of the history brings them back |
 
 ---
 
@@ -668,6 +755,7 @@ Archive stale detail memories. A candidate is a memory that no search returned, 
 
 **Query params:**
 - `dry_run` (boolean, default `true`): count the candidates and change nothing
+- `sample` (int, 0 to 100, optional): Add the first `sample` candidates with their text
 
 One run archives at most 500 memories. The reply has `candidates`, `pruned` (the count of archived memories) and `dry_run`. Admin only.
 

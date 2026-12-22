@@ -147,7 +147,10 @@ The v6 server has no Cloud Sync. Each route below answers "Cloud sync not config
 
 | Feature | API | MCP | CLI | Notes |
 |---------|-----|-----|-----|-------|
-| Dashboard | GET /ui | -- | -- | Browser-only |
+| Web UI | GET /ui | -- | -- | Browser-only |
+| History of changes, undo and redo | GET /changes, POST /changes/{id}/undo, POST /changes/{id}/redo | -- | -- | API-only, used by the web UI |
+| Questions of the tools | GET /questions | -- | -- | API-only, admin-only |
+| Silent tools | GET /metrics/clients | -- | -- | API-only, admin-only |
 
 ## Coverage Gaps
 
