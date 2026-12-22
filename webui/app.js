@@ -7,7 +7,7 @@ import {
   figure, figures, section, defList, status, emptyState, errorState, loadingState,
   sourcePath, iconButton, topList, barRow,
 } from "./components.js?v=8";
-import { h, formatNumber, formatBytes, timeAgo, confidenceColor, confidenceBar, linkTypeColor } from "./utils.js?v=8";
+import { h, richText, formatNumber, formatBytes, timeAgo, confidenceColor, confidenceBar, linkTypeColor } from "./utils.js?v=8";
 import { icon, mountIcons } from "./icons.js?v=8";
 export { h, formatNumber, timeAgo, confidenceColor, confidenceBar, linkTypeColor };
 
@@ -2087,7 +2087,7 @@ registerPage("health", async (container) => {
 
     const side = (label, mem) => h("div", { className: "conflict-side" },
       h("div", { className: "conflict-side-label" }, label, mem?.source ? sourcePath(mem.source) : null),
-      h("div", { className: "conflict-side-text" }, mem?.text || "This memory is not available"));
+      h("div", { className: "conflict-side-text" }, mem?.text ? richText(mem.text) : "This memory is not available"));
     const shown = showAllConflicts ? conflicts : conflicts.slice(0, 3);
     const rest = conflicts.length - shown.length;
     return section("Conflicts", { note },

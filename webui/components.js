@@ -287,7 +287,7 @@ export function bulkSelectMode({ items, onSelectionChange, actions }) {
 export function memoryCard(mem, { mode = "browse", isSelected = false, onSelect, onActivate, className = "memory-item", lead = null, extras = [] }) {
   const selecting = mode === "select";
   const act = () => (selecting ? onSelect?.(mem.id) : onActivate?.(mem.id));
-  const text = h("button", { type: "button", className: "memory-item-text", onclick: act }, mem.text || "(no text)");
+  const text = h("button", { type: "button", className: "memory-item-text", onclick: act }, mem.text ? richText(mem.text) : "(no text)");
   const card = h("div", {
     className: `${className}${isSelected ? " selected" : ""}`,
     dataset: { memId: mem.id },
