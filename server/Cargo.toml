@@ -15,17 +15,17 @@ publish = false
 anyhow = "1.0.104"
 axum = "0.8.9"
 clap = { version = "4.6.7", features = ["derive", "env"] }
-getrandom = "0.3.4"
+getrandom = "0.4.3"
 qdrant-client = "1.20.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 regex = "1.13.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
-rusqlite = { version = "0.42.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 rustix = { version = "1.1.6", default-features = false, features = ["std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
-speedate = "0.18.0"
+speedate = "0.19.0"
 strum = "0.28.0"
 thiserror = "2.0.21"
 tokenizers = { version = "0.23.2", default-features = false, features = ["onig"] }
